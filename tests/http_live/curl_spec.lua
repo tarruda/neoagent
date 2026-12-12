@@ -126,3 +126,84 @@ describe("real curl HTTP backend", function()
     assert.matches("exceeds 64 bytes", assert(result.error).message)
   end)
 end)
+
+describe("curl configuration", function()
+  ---@type {url: string, close: fun()}?
+  local server
+  ---@type string?
+  local directory
+  local previous_curl_home, previous_http_proxy, previous_no_proxy
+
+  before_each(function()
+    previous_curl_home, previous_http_proxy, previous_no_proxy = vim.env.CURL_HOME, vim.env.http_proxy, vim.env.no_proxy
+    local root = vim.fn.tempname()
+    directory = root
+    assert.are.equal(1, vim.fn.mkdir(root, "p"))
+    assert.are.equal(0, vim.fn.writefile({
+      'header = "Authorization: Bearer from-curlrc"',
+      'header = "OpenAI-Project: proj-from-curlrc"',
+      'header = "OpenAI-Organization: org-from-curlrc"',
+    }, root .. "/.curlrc"))
+    vim.env.CURL_HOME, vim.env.no_proxy = root, "127.0.0.1"
+    server = require("tests.helpers.http_live").start()
+  end)
+
+  after_each(function()
+    if server then
+      server.close()
+      server = nil
+    end
+    vim.env.CURL_HOME, vim.env.http_proxy, vim.env.no_proxy = previous_curl_home, previous_http_proxy, previous_no_proxy
+    if directory then
+      vim.fn.delete(directory, "rf")
+      directory = nil
+    end
+  end)
+
+  for _, method in ipairs({ "fetch", "stream" }) do
+    it("ignores curlrc for ordinary HTTP " .. method .. " requests", function()
+      local client = http.new()
+      local request = { url = assert(server).url .. "/echo?config", method = "POST" }
+      local result = method == "fetch" and wait(client.fetch({ request = request }))
+        or wait(client.stream({ request = request, on_event = function() end }))
+      assert(result.ok, vim.inspect(result))
+      local body = result.body
+      assert(type(body) == "table")
+      assert.are.equal(vim.NIL, rawget(body, "authorization"))
+    end)
+  end
+
+  it("sends only the configured billing headers with private request input", function()
+    for _, configured in ipairs({ false, true }) do
+      local project = configured and "proj-configured" or nil
+      local organization = configured and "org-configured" or nil
+      local result = wait(curl.fetch({
+        request = {
+          url = assert(server).url .. "/billing",
+          private_input = true,
+          headers = { ["OpenAI-Project"] = project, ["OpenAI-Organization"] = organization },
+          body = "{}",
+        },
+      }))
+      assert(result.ok, vim.inspect(result))
+      assert.are.same({
+        ["OpenAI-Project"] = { project },
+        ["OpenAI-Organization"] = { organization },
+      }, vim.json.decode(result.body))
+    end
+  end)
+
+  it("honors proxy and bypass rules from the environment", function()
+    local proxy = assert(server).url
+    local url = proxy .. "/headers"
+    vim.env.http_proxy, vim.env.no_proxy = proxy, "example.test"
+    local proxied = wait(curl.fetch({ request = { url = url, method = "GET" } }))
+    assert(proxied.ok, vim.inspect(proxied))
+    assert.are.equal(url, proxied.body)
+
+    vim.env.no_proxy = "127.0.0.1"
+    local direct = wait(curl.fetch({ request = { url = url, method = "GET" } }))
+    assert(direct.ok, vim.inspect(direct))
+    assert.are.equal("first\n200", direct.body)
+  end)
+end)

@@ -101,6 +101,9 @@ Set `tools`, `decorate_tool`, and `system_prompt` to customize coding behavior;
 see |neoagent-composition|. Sandbox, project resources, recording, and UI
 options are described in their sections below.
 
+Neoagent ignores `curlrc`. Set `HTTPS_PROXY`, `http_proxy`, or `NO_PROXY`
+in Neovim's environment to configure a proxy.
+
 Provider tables recursively override the built-in registry. Assign `false` to
 remove a provider, or set `default_registry = false` to use only configured
 providers. For a source-free provider, a table under `models[id]` adds or

@@ -89,7 +89,7 @@ describe("neoagent.transport.curl", function()
 
   it("builds an argument vector without a shell", function()
     assert.are.same({
-      "curl", "--no-buffer", "--silent", "--show-error",
+      "curl", "--disable", "--no-buffer", "--silent", "--show-error",
       "-X", "POST", "-H", "Authorization: Bearer x", "-H",
       "Content-Type: application/json", "http://localhost",
     }, curl.command({
@@ -105,26 +105,26 @@ describe("neoagent.transport.curl", function()
         request = { url = "http://localhost", method = "GET", timeout_ms = 1500 },
       })
       assert.are.equal(384, bit.band(
-        assert(vim.uv.fs_stat((assert(assert(commands[1])[7])))).mode, 511))
+        assert(vim.uv.fs_stat((assert(assert(commands[1])[8])))).mode, 511))
       run:cancel()
       assert(vim.wait(1000, function() return run:is_done() end))
       vim.system = original_system
       return (assert(commands[1]))
     end)()
     assert.are.same({
-      "curl", "--silent", "--show-error", "-X", "GET", "--dump-header",
-    }, vim.list_slice(fetch_command, 1, 6))
-    assert.is_string(assert(fetch_command)[7])
+      "curl", "--disable", "--silent", "--show-error", "-X", "GET", "--dump-header",
+    }, vim.list_slice(fetch_command, 1, 7))
+    assert.is_string(assert(fetch_command)[8])
     assert.are.same({
       "--max-time", "1.500", "--write-out", "\n%{http_code}",
       "http://localhost",
-    }, vim.list_slice(fetch_command, 8))
+    }, vim.list_slice(fetch_command, 9))
     assert.are.same({
-      "curl", "--no-buffer", "--silent", "--show-error",
+      "curl", "--disable", "--no-buffer", "--silent", "--show-error",
       "-X", "GET", "--max-time", "1.500", "http://localhost",
     }, curl.command({ url = "http://localhost", method = "GET", timeout_ms = 1500 }))
     assert.are.same({
-      "curl", "--no-buffer", "--silent", "--show-error", "-X", "POST",
+      "curl", "--disable", "--no-buffer", "--silent", "--show-error", "-X", "POST",
       "-H", "Header: first", "-H", "header: second", "http://localhost",
     }, curl.command({
       url = "http://localhost",
@@ -153,13 +153,13 @@ describe("neoagent.transport.curl", function()
 
     local fetched = result(2, function(options, on_exit, command)
       assert.are.equal(384, bit.band(
-        assert(vim.uv.fs_stat((assert(command[7])))).mode, 511))
+        assert(vim.uv.fs_stat((assert(command[8])))).mode, 511))
       vim.fn.writefile({
         "HTTP/1.1 200 OK",
         "Content-Type: application/json",
         "X-Request-Id: req-1",
         "",
-      }, (assert(command[7])), "b")
+      }, (assert(command[8])), "b")
       reader(options, "stdout")(nil, "{}\n200")
       on_exit({ code = 0, signal = 0 })
     end)
