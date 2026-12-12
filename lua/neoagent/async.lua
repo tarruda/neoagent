@@ -246,6 +246,10 @@ function Run._finish(self, result)
   self._completed = true
   self._result = result
   self._waiting = nil
+  -- The registry value points back to its coroutine, so a weak key alone
+  -- cannot release a finished Run on LuaJIT. Failed stacks can retain inputs.
+  managed[assert(self._co)] = nil
+  self._co = nil
   for parent in pairs(self._parents) do
     parent._children[self] = nil
   end
