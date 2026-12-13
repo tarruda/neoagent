@@ -119,7 +119,7 @@ function M.new(manager_for, policy)
             prepare()
             -- Earlier uploads can expire while later attachments are prepared.
             prepare()
-            local body = util.json_encode(plan.encode(encode_image))
+            local body = request_stream.encode(plan, encode_image, options, headers)
             for _, record in pairs(prepared) do
               if not objects.usable(record.object, manager.now(), 60000) then
                 error(util.error("files", "Image reference expires before dispatch"), 0)

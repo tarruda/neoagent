@@ -24,6 +24,7 @@ local M = {}
 ---@field tools? Neoagent.Tool<C>[]
 ---@field model_options? Neoagent.StreamOverrides
 ---@field context? C
+---@field _bind_tool_context? Neoagent.BindToolContext<C> Internal trusted composition.
 ---@field execute_tool? Neoagent.ToolExecutor<C>
 ---@field get_steering_messages? Neoagent.SteeringMessages
 ---@field prepare_request_messages? Neoagent.PrepareRequestMessages
@@ -41,6 +42,7 @@ local M = {}
 ---@field tools Neoagent.Tool<C>[]
 ---@field model_options Neoagent.StreamOverrides
 ---@field context? C
+---@field _bind_tool_context? Neoagent.BindToolContext<C>
 ---@field execute_tool Neoagent.ToolExecutor<C>
 ---@field get_steering_messages Neoagent.SteeringMessages
 ---@field prepare_request_messages? Neoagent.PrepareRequestMessages
@@ -133,6 +135,7 @@ local function preflight(session, opts, tools, commit_message)
     tools = tools,
     model_options = model_options(session, opts.model_options),
     context = opts.context,
+    _bind_tool_context = opts._bind_tool_context,
     execute_tool = opts.execute_tool,
     get_steering_messages = opts.get_steering_messages,
     prepare_request_messages = opts.prepare_request_messages,
@@ -148,6 +151,7 @@ local function preflight(session, opts, tools, commit_message)
     tools = prepared.tools,
     model_options = prepared.model_options,
     context = prepared.context,
+    _bind_tool_context = prepared._bind_tool_context,
     execute_tool = prepared.execute_tool,
     get_steering_messages = prepared.get_steering_messages,
     prepare_request_messages = prepared.prepare_request_messages,
@@ -433,6 +437,7 @@ local function run_agent(session, opts)
         tools = opts.tools,
         model_options = call,
         context = opts.context,
+        _bind_tool_context = opts._bind_tool_context,
         execute_tool = opts.execute_tool,
         get_steering_messages = opts.get_steering_messages,
         prepare_request_messages = opts.prepare_request_messages,

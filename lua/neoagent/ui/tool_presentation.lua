@@ -468,8 +468,7 @@ end
 ---@return Neoagent.ToolViewPresentation?
 local function web_search(value, opts)
   if
-    type(value.backend) ~= "string"
-    or not one_line(value.backend)
+    value.backend ~= nil and (type(value.backend) ~= "string" or not one_line(value.backend))
     or type(value.query) ~= "string"
     or not one_line(value.query)
     or value.sources ~= nil and not util.is_list(value.sources)
@@ -490,10 +489,10 @@ local function web_search(value, opts)
   end
   local failed = opts.state == "error"
   local verb = failed and "Web search failed" or active(opts.state) and "Searching web" or "Searched web"
-  local title = {
-    { text = verb, style = "bold" },
-    { text = " · " .. value.backend, style = "muted" },
-  }
+  local title = { { text = verb, style = "bold" } }
+  if value.backend then
+    title[#title + 1] = { text = " · " .. value.backend, style = "muted" }
+  end
   local sources = value.sources
   if opts.state == "success" and sources then
     title[#title + 1] = {

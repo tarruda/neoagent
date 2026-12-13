@@ -47,6 +47,8 @@ end
 ---@field state? string
 
 ---@alias Neoagent.ToolExecutor<C> async fun(tool: Neoagent.Tool<C>, arguments: Neoagent.JsonObject, ctx: Neoagent.ToolContext<C>): Neoagent.ToolResult
+---@alias Neoagent.InvocationContext<C> fun(tool: Neoagent.Tool<C>, arguments: Neoagent.JsonObject): C, (fun())?
+---@alias Neoagent.BindToolContext<C> fun(route?: Neoagent.InferenceRoute): Neoagent.InvocationContext<C>
 
 ---@class Neoagent.ToolResultOwner
 ---@field finish fun(accepted?: Neoagent.ToolResultMessage, receipt?: Neoagent.JsonObject) Settle ownership once, with a valid delivery receipt only after storage.
@@ -121,6 +123,7 @@ end
 ---@field tools? Neoagent.Tool<C>[]
 ---@field execute_tool? Neoagent.ToolExecutor<C>
 ---@field context? C
+---@field _bind_tool_context? Neoagent.BindToolContext<C> Internal trusted composition.
 ---@field model_options? Neoagent.StreamOverrides
 ---@field get_steering_messages? Neoagent.SteeringMessages
 ---@field prepare_request_messages? Neoagent.PrepareRequestMessages
@@ -132,6 +135,7 @@ end
 ---@field messages Neoagent.RequestMessage[]
 ---@field system_prompt? string
 ---@field context? C
+---@field _bind_tool_context? Neoagent.BindToolContext<C>
 ---@field commit_message Neoagent.MessageCommit
 ---@field tools Neoagent.Tool<C>[]
 ---@field tool_schemas Neoagent.ToolDefinition[]
@@ -293,6 +297,7 @@ function M.prepare(opts)
     tool_lookup = toolset.lookup,
     execute_tool = toolset.execute_tool,
     context = opts.context,
+    _bind_tool_context = opts._bind_tool_context,
     model_options = request_preparation.copy(opts.model_options or {}),
     get_steering_messages = steering,
     prepare_request_messages = opts.prepare_request_messages,
@@ -685,6 +690,33 @@ function M.run(opts)
         return nil, commit_failure(nil, util.error("context", "Request input kept changing during preparation"))
       end
 
+      -- A Model wrapper may replace an adapter's answer, including after a
+      -- failed attempt. Match the returned message and its original calls.
+      ---@async
+      ---@param options Neoagent.StreamOptions
+      ---@return Neoagent.ModelResult, Neoagent.InferenceRoute?
+      local function infer(options)
+        local preparation = assert(options._preparation)
+        ---@type table<Neoagent.AssistantMessage, {calls: Neoagent.ToolCallBlock[], route: Neoagent.InferenceRoute}>
+        local replies = {}
+        if prepared._bind_tool_context then
+          preparation.on_inference = function(message, route)
+            replies[message] = { calls = util.copy(tool_calls(message)), route = route }
+          end
+        end
+        local result = require("neoagent.model").await_result(prepared.model:stream(options))
+        preparation.on_inference = nil
+        options._preparation = nil
+        local message = result.message
+        if result.ok and message then
+          local reply = replies[message]
+          if reply and vim.deep_equal(reply.calls, tool_calls(message)) then
+            return result, reply.route
+          end
+        end
+        return result
+      end
+
       while true do
         local model_opts, prepare_err, acknowledge = inference_request()
         if not model_opts then
@@ -696,8 +728,7 @@ function M.run(opts)
             return commit_failure(nil, async.cancelled_error)
           end
         end
-        local model_run = prepared.model:stream(model_opts)
-        local model_result = require("neoagent.model").await_result(model_run)
+        local model_result, route = infer(model_opts)
         if not model_result.ok then
           if model_result.message then
             local commit_err, candidate
@@ -730,6 +761,9 @@ function M.run(opts)
           end
           ---@cast last_message Neoagent.AssistantMessage
           local calls = tool_calls(last_message)
+          local bind = prepared._bind_tool_context
+          local context_for = #calls > 0 and bind and bind(route) or nil
+          route = nil
           if
             recovering_model
             and #calls == 0
@@ -820,10 +854,22 @@ function M.run(opts)
                     end,
                   }
                   ctx.call.arguments = util.copy(arguments)
+                  local close, unsubscribe
                   local executed, value = pcall(function()
-                    return execute(tool, util.copy(arguments), ctx)
+                    if context_for then
+                      ctx.context, close = context_for(tool, arguments)
+                      if close then
+                        unsubscribe = run:on_cancel(close)
+                      end
+                    end
+                    -- An executor may decorate its copy. Later admissions still
+                    -- use the original schema and implementation identity.
+                    return execute(util.copy(tool), util.copy(arguments), ctx)
                   end)
                   active = false
+                  if close and unsubscribe and unsubscribe() then
+                    close()
+                  end
                   if executed then
                     local valid, normalized = pcall(validate_tool_result, value)
                     if valid then

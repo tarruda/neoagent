@@ -22,12 +22,20 @@ local M = {}
 ---@field options table
 ---@field operation "compact"|false
 
+---@class Neoagent.InferenceRoute
+---@field provider string
+---@field api string
+---@field url string
+---@field model? string
+---@field headers? table<string, unknown>
+
 ---@class Neoagent.RequestPreparation
 ---@field request? Neoagent.PreparedRequest Latest shaped candidate.
 ---@field estimated? Neoagent.PreparedRequest Candidate acknowledged by estimation.
 ---@field layers table<table, Neoagent.PreparedRequestLayer>
 ---@field projection? {callback?: Neoagent.PrepareRequest, inputs: Neoagent.InferenceRequest, value: Neoagent.RequestProjection}
 ---@field budget? Neoagent.RequestBudget
+---@field on_inference? fun(message: Neoagent.AssistantMessage, route: Neoagent.InferenceRoute) Only for validated adapter responses.
 
 -- The request owner retains this value through estimation and execution.
 -- Each boundary retains only its latest candidate; Models never retain it.

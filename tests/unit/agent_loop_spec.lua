@@ -1490,6 +1490,41 @@ describe("neoagent.agent_loop", function()
     assert.is_true(called)
   end)
 
+  it("keeps the validated schema private when an executor edits its Tool", function()
+    local model = fake_model.new({
+      {
+        result = fake_model.assistant({
+          { type = "toolCall", id = "c1", name = "echo", arguments = { text = "ok" } },
+          { type = "toolCall", id = "c2", name = "echo", arguments = { text = 42 } },
+        }, "toolUse"),
+      },
+      { result = fake_model.assistant({ { type = "text", text = "done" } }) },
+    })
+    local calls = {}
+    local result = wait(agent_loop.run({
+      model = model,
+      messages = {},
+      tools = {
+        {
+          name = "echo",
+          description = "Echo text",
+          input_schema = { type = "object", properties = { text = { type = "string" } } },
+          execute = function()
+            return { content = {} }
+          end,
+        },
+      },
+      execute_tool = function(tool, arguments, ctx)
+        calls[#calls + 1] = ctx.call.id
+        assert(tool.input_schema.properties).text.type = "number"
+        return tool.execute(arguments, ctx)
+      end,
+    }))
+    assert(result.ok)
+    assert.are.same({ "c1" }, calls)
+    assert.is_true(result_message(result, 3).isError)
+  end)
+
   it("allows an executor decorator to suspend through async.await", function()
     local model = fake_model.new({
       { result = fake_model.assistant({

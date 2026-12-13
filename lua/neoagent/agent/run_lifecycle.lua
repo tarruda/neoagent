@@ -34,6 +34,8 @@ local util = require("neoagent.util")
 ---@field processes? Neoagent.ProcessSessions
 ---@field file_changed? fun(path: string)
 
+---@alias Neoagent.BindAgentToolContext fun(context: Neoagent.AgentToolEnvironment, selection: Neoagent.ModelSelection, tools: Neoagent.Tool<Neoagent.AgentToolEnvironment>[]): Neoagent.BindToolContext<Neoagent.AgentToolEnvironment>?
+
 ---@class Neoagent.AgentToolset<C = Neoagent.AgentToolEnvironment>
 ---@field tools Neoagent.Tool<C>[]
 ---@field execute_tool? Neoagent.ToolExecutor<C>
@@ -90,7 +92,7 @@ local util = require("neoagent.util")
 ---@field compaction_run? fun(options: Neoagent.CompactionRunOptions): Neoagent.Run<Neoagent.CompactionResult, Neoagent.CompactionEvent>
 ---@field compaction_component? Neoagent.CompactionComponent
 ---@field acquire_provider fun(): Neoagent.ProviderRelease
----@field web_search? Neoagent.WebSearch
+---@field bind_tool_context? Neoagent.BindAgentToolContext
 
 ---@class Neoagent.RunLifecycle
 ---@field send fun(text: string): Neoagent.AgentRun|true|nil, Neoagent.Error?, integer?, ('turn'|'steering')?
@@ -448,6 +450,7 @@ local function default_interaction(options)
     system_prompt = options.system_prompt,
     tools = options.tools,
     context = options.context,
+    _bind_tool_context = options._bind_tool_context,
     execute_tool = options.execute_tool,
     get_steering_messages = options.get_steering_messages,
     prepare_request_messages = options.prepare_request_messages,
@@ -471,6 +474,7 @@ local function default_continuation(options)
     system_prompt = options.system_prompt,
     tools = options.tools,
     context = options.context,
+    _bind_tool_context = options._bind_tool_context,
     execute_tool = options.execute_tool,
     get_steering_messages = options.get_steering_messages,
     prepare_request_messages = options.prepare_request_messages,
@@ -1298,6 +1302,7 @@ function M.new(opts)
       local tools = toolset.tools
       ---@type Neoagent.Model
       local model = assert(selection:model())
+      local snapshot = selection:snapshot({ persisted = true })
       local thinking_level = selection:thinking_level()
       local environment = opts.request_environment(prompt, toolset)
       ---@type Neoagent.AgentInteractionOptions
@@ -1315,10 +1320,9 @@ function M.new(opts)
           agent = config.name,
           session_id = state.session_id,
           processes = state.process_sessions,
-          web_search = opts.web_search,
         },
         thinking_level = thinking_level,
-        session_state = selection:snapshot({ persisted = true }),
+        session_state = snapshot,
         report = opts.notify,
         model_options = {
           thinking_level = thinking_level,
@@ -1326,6 +1330,9 @@ function M.new(opts)
           file_cache = state.session:file_cache(),
         },
       }
+      if opts.bind_tool_context then
+        base._bind_tool_context = opts.bind_tool_context(assert(base.context), assert(snapshot.model), tools)
+      end
       local execute = require("neoagent.agent_loop").validate_toolset(tools, toolset.execute_tool).execute_tool
       ---@async
       base.execute_tool = function(tool, arguments, ctx)

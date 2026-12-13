@@ -7,6 +7,7 @@ local fake_transport = require("tests.helpers.fake_transport")
 local provider_resources = require("neoagent.provider_resources")
 local provider_service = require("neoagent.provider_service")
 local search = require("neoagent.web_search")
+local provider = require("neoagent.web_search.provider")
 local tools = require("neoagent.tools")
 local util = require("neoagent.util")
 
@@ -40,17 +41,18 @@ local function entry()
   }
 end
 
+---@alias Neoagent.TestSearch fun(query: Neoagent.WebSearchRequest): Neoagent.Run<Neoagent.WebSearchResult, nil>
+
 ---@param owned Neoagent.ProviderResources
----@return Neoagent.WebSearch
+---@return Neoagent.TestSearch
 local function capability_for(owned)
-  return search.new({
-    deepseek = function()
-      return require("neoagent.web_search.deepseek").create({ auth = owned.auth, runtime = owned.runtimes.deepseek })
-    end,
-  })
+  local execute = provider.new(owned.auth, owned.runtimes, "test")
+  return function(query)
+    return execute("deepseek", query)
+  end
 end
 
----@param capability? Neoagent.WebSearch
+---@param capability? Neoagent.TestSearch
 ---@param arguments Neoagent.JsonObject
 ---@param executor? Neoagent.ToolExecutor<Neoagent.WebSearchToolEnvironment>
 ---@return Neoagent.ToolResultMessage
@@ -67,8 +69,12 @@ local function invoke(capability, arguments, executor)
   local result = finish(require("neoagent.agent_loop").run({
     model = model,
     messages = {},
-    tools = { tools.web_search() },
-    context = { web_search = capability },
+    tools = { tools.web_search({ backend = "deepseek" }) },
+    context = {
+      web_search = capability and function(query)
+        return capability(query), "deepseek"
+      end,
+    },
     execute_tool = executor,
     commit_message = function()
       return true
@@ -90,6 +96,7 @@ describe("opt-in web search", function()
   local previous_key
   local platform = require("neoagent.sandbox.platform")
   local select_platform = platform.select
+  local system = vim.system
 
   before_each(function()
     resources, agents, roots = {}, {}, {}
@@ -99,6 +106,7 @@ describe("opt-in web search", function()
 
   after_each(function()
     platform.select = select_platform
+    vim.system = system
     for _, agent in ipairs(agents) do
       agent:destroy()
     end
@@ -149,73 +157,6 @@ describe("opt-in web search", function()
     return owned, transport, options, root
   end
 
-  it("routes independent backends without provider resources or a shared authentication policy", function()
-    local constructions, received = 0, {}
-    local credential
-    local capability = search.new({
-      standalone = function()
-        constructions = constructions + 1
-        return function(query)
-          received[#received + 1] = util.copy(query)
-          query.query = "backend-local edit"
-          return async.run(function()
-            if credential == nil then
-              return { ok = false, error = util.error("auth", "Standalone search needs its own key") }
-            end
-            return {
-              ok = true,
-              results = { { title = "Independent result", url = "https://example.test", summary = "Found" } },
-            }
-          end)
-        end
-      end,
-      lan = function()
-        return function()
-          return async.run(function()
-            return { ok = true, results = {} }
-          end)
-        end
-      end,
-    })
-    local query = request()
-    local missing = finish(capability("standalone", query))
-    assert.is_false(missing.ok)
-    assert.are.equal("auth", assert(missing.error).kind)
-    assert.matches("Standalone search needs its own key", assert(missing.error).message)
-    assert.is_true(finish(capability("lan", query)).ok)
-    credential = "backend-owned-key"
-    local found = finish(capability("standalone", query))
-    assert(found.ok)
-    assert.are.equal("Independent result", assert(found.results[1]).title)
-    assert.are.equal(1, constructions)
-    assert.are.same({ request(), request() }, received)
-    assert.are.equal("Neoagent", query.query)
-  end)
-
-  it("reports missing or failed backend construction without assuming a provider", function()
-    local attempts = 0
-    local capability = search.new({
-      standalone = function()
-        attempts = attempts + 1
-        assert(attempts > 1, "Search backend could not initialize")
-        return function()
-          return async.run(function()
-            return { ok = true, results = {} }
-          end)
-        end
-      end,
-    })
-    local missing = finish(capability("unconfigured", request()))
-    assert.is_false(missing.ok)
-    assert.are.equal("tool", assert(missing.error).kind)
-    assert.matches("Web search backend is not configured: unconfigured", assert(missing.error).message)
-    local failed = finish(capability("standalone", request()))
-    assert.is_false(failed.ok)
-    assert.are.equal("tool", assert(failed.error).kind)
-    assert.matches("Search backend could not initialize", assert(failed.error).message)
-    assert.is_true(finish(capability("standalone", request())).ok)
-  end)
-
   it("requires opt-in and rejects unsupported backends", function()
     for _, preset in ipairs({ tools.coding(), tools.codex(), tools.read_only(), tools.all() }) do
       for _, tool in ipairs(preset) do
@@ -262,7 +203,7 @@ describe("opt-in web search", function()
     vim.env.DEEPSEEK_API_KEY = "environment-key"
     transport.fetches = { { body = vim.json.encode({ results = { entry() } }) } }
     local query = 'site:example.test "quoted phrase" after:2025-01-01'
-    local result = finish(capability_for(owned)("deepseek", request(query)))
+    local result = finish(capability_for(owned)(request(query)))
     assert(result.ok)
     assert.are.same({
       {
@@ -283,6 +224,34 @@ describe("opt-in web search", function()
     assert.are.same({ provider = "deepseek", origin = "web-search" }, identity)
   end)
 
+  it("keeps search credentials in curl stdin without a request header file", function()
+    local owned, transport = compose()
+    vim.env.DEEPSEEK_API_KEY = "synthetic-search-key"
+    transport.fetch = require("neoagent.transport.curl").fetch
+    ---@type string[]?
+    local argv
+    ---@type string?
+    local input
+    vim.system = function(command, opts, done)
+      argv = command
+      local options = assert(opts)
+      local stdin = options.stdin
+      input = type(stdin) == "string" and stdin or nil
+      local stdout = options.stdout
+      assert(type(stdout) == "function")
+      stdout(nil, '{"results":[]}\n200')
+      assert(done)({ code = 0, signal = 0 })
+      return { kill = function() end } --[[@as vim.SystemObj]]
+    end
+    assert.is_true(finish(capability_for(owned)(request())).ok)
+    local command = assert(argv)
+    local config_index = vim.fn.index(command, "--config")
+    assert.are.equal("-", command[config_index + 2], "curl must read the search config from stdin")
+    assert.is_nil((table.concat(command, "\n"):find("synthetic-search-key", 1, true)))
+    assert.matches('header = "Authorization: Bearer synthetic-search-key"', assert(input), 1, true)
+    assert.matches("data-raw = ", assert(input), 1, true)
+  end)
+
   it("reads auth.json on each call and gives stored credentials precedence", function()
     local owned, transport = compose()
     local capability = capability_for(owned)
@@ -294,14 +263,14 @@ describe("opt-in web search", function()
     for _, key in ipairs({ "stored-key", "rotated-key" }) do
       assert(owned.auth.store:write("deepseek", { type = "api_key", key = key }))
       transport.fetches = { { body = '{"results":[]}' } }
-      assert.is_true(finish(capability("deepseek", request())).ok)
+      assert.is_true(finish(capability(request())).ok)
       assert.are.equal(
         "Bearer " .. key,
         rawget(assert(assert(transport.fetch_requests[#transport.fetch_requests]).headers), "Authorization")
       )
     end
     assert(owned.auth.store:write("deepseek", { type = "api_key", key = "" }))
-    local invalid = finish(capability("deepseek", request()))
+    local invalid = finish(capability(request()))
     assert.is_false(invalid.ok)
     assert.are.equal("auth", assert(invalid.error).kind)
     assert.are.equal(2, #transport.fetch_requests)
@@ -311,15 +280,11 @@ describe("opt-in web search", function()
     local owned, transport = compose({ base_url = "https://example.test/anthropic" }, true)
     vim.env.DEEPSEEK_API_KEY = "ambient-key"
     transport.fetches = { { body = '{"results":[]}' } }
-    assert.is_true(finish(capability_for(owned)("deepseek", request())).ok)
+    assert.is_true(finish(capability_for(owned)(request())).ok)
     assert.are.equal("https://example.test/v1/tools/search", assert(transport.fetch_requests[1]).url)
-    local missing = finish(search.new({
-      deepseek = function()
-        return require("neoagent.web_search.deepseek").create({ auth = owned.auth })
-      end,
-    })("deepseek", request()))
+    local missing = finish(provider.new(owned.auth, {}, "test")("deepseek", request()))
     assert.is_false(missing.ok)
-    assert.matches("DeepSeek provider must be configured", assert(missing.error).message)
+    assert.are.equal("The DeepSeek provider must be configured for web search", assert(missing.error).message)
   end)
 
   it("formats URLs, dates, previews, optional content, and empty results", function()
@@ -380,6 +345,9 @@ describe("opt-in web search", function()
     local owned, transport = compose()
     vim.env.DEEPSEEK_API_KEY = "key"
     local capability = capability_for(owned)
+    local nul = invoke(capability, { query = "test\0query" })
+    assert.is_true(nul.isError)
+    assert.matches("query must contain", util.text_content(nul.content), 1, true)
     for _, args in ipairs({
       {},
       { query = " \t\n" },
@@ -396,6 +364,36 @@ describe("opt-in web search", function()
     transport.fetches = { { body = '{"results":[]}' } }
     assert.is_not_true(invoke(capability, { query = string.rep("é", 128), count = 50 }).isError)
     assert.are.equal(1, #transport.fetch_requests)
+  end)
+
+  it("rejects Unicode whitespace alone without changing meaningful queries", function()
+    local owned, transport = compose()
+    vim.env.DEEPSEEK_API_KEY = "key"
+    local capability = capability_for(owned)
+    local nbsp, wide = vim.fn.nr2char(0xA0), vim.fn.nr2char(0x3000)
+    for _, query in ipairs({ nbsp, wide, "\t" .. nbsp .. wide .. "\n" }) do
+      local result = invoke(capability, { query = query })
+      assert.are.equal(0, #transport.fetch_requests)
+      assert.is_true(result.isError)
+      assert.matches("cannot be blank", util.text_content(result.content))
+    end
+    transport.fetches = { { body = '{"results":[]}' } }
+    local query = wide .. "版本" .. nbsp .. "2"
+    assert.is_not_true(invoke(capability, { query = query }).isError)
+    assert.are.equal(query, vim.json.decode((assert(assert(transport.fetch_requests[1]).body))).query)
+  end)
+
+  it("collects titles and snippets with long internal whitespace without stalling the editor", function()
+    local sources = search.sources(1)
+    local gap = string.rep(" ", 24 * 1024)
+    local title, snippet = "Release" .. gap .. "notes", "Version" .. gap .. "2"
+    local started = os.clock()
+    sources.add("https://example.test/releases", title, snippet)
+    local elapsed = os.clock() - started
+    assert.is_true(elapsed < 1, string.format("collecting a single source took %.2f seconds", elapsed))
+    local source = assert(sources.entries[1])
+    assert.are.equal(title, source.title)
+    assert.are.equal(snippet, source.summary)
   end)
 
   it("bounds Tool output while retaining result count and truncation metadata", function()
@@ -425,15 +423,16 @@ describe("opt-in web search", function()
       vim.json.encode({ results = { { title = "private response", url = "file:///tmp/test" } } }),
     }) do
       transport.fetches = { { body = body } }
-      local result = finish(capability("deepseek", request()))
+      local result = finish(capability(request()))
       assert.is_false(result.ok)
+      assert.is_nil((assert(result.error).message:find(".lua:", 1, true)))
       assert.is_nil((vim.inspect(result.error):find("private response", 1, true)))
       assert.is_nil((vim.inspect(result.error):find("private-key", 1, true)))
     end
     transport.fetches = { { body = vim.json.encode({ results = { entry(), entry() } }) } }
     local one = request()
     one.count = 1
-    assert.is_false(finish(capability("deepseek", one)).ok)
+    assert.is_false(finish(capability(one)).ok)
   end)
 
   it("reports authentication, quota, rate, server, and transport failures", function()
@@ -447,14 +446,14 @@ describe("opt-in web search", function()
       [500] = "HTTP 500",
     }) do
       transport.fetches = { { status = status, body = "private response" } }
-      local result = finish(capability("deepseek", request()))
+      local result = finish(capability(request()))
       assert.is_false(result.ok)
       assert.matches(message, assert(result.error).message)
       assert.are.equal(status, rawget(assert(result.error), "status"))
       assert.is_nil((vim.inspect(result.error):find("private response", 1, true)))
     end
     transport.fetches = { { error = util.error("transport", "Timed out") } }
-    local result = finish(capability("deepseek", request()))
+    local result = finish(capability(request()))
     assert.is_false(result.ok)
     assert.matches("Timed out", assert(result.error).message)
   end)
@@ -463,7 +462,7 @@ describe("opt-in web search", function()
     local owned, transport = compose({ service_opts = { max_response_bytes = 1024, timeout_ms = 750 } })
     vim.env.DEEPSEEK_API_KEY = "key"
     transport.fetches = { { body = string.rep("x", 1025) } }
-    local result = finish(capability_for(owned)("deepseek", request()))
+    local result = finish(capability_for(owned)(request()))
     assert.is_false(result.ok)
     assert.matches("exceeds 1024 bytes", assert(result.error).message)
     assert.are.equal(750, assert(transport.fetch_requests[1]).timeout_ms)
@@ -484,7 +483,7 @@ describe("opt-in web search", function()
       end)
     end
     local capability = capability_for(owned)
-    local run = capability("deepseek", request())
+    local run = capability(request())
     assert(vim.wait(3000, function()
       return started
     end, 5))
@@ -501,7 +500,7 @@ describe("opt-in web search", function()
     assert(vim.wait(3000, function()
       return cancelled and retired
     end, 5))
-    local retry = finish(capability("deepseek", request()))
+    local retry = finish(capability(request()))
     assert.is_false(retry.ok)
     assert.matches("retiring", assert(retry.error).message)
   end)
