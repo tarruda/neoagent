@@ -101,6 +101,9 @@ Set `tools`, `decorate_tool`, and `system_prompt` to customize coding behavior;
 see |neoagent-composition|. Sandbox, project resources, recording, and UI
 options are described in their sections below.
 
+Neoagent ignores `curlrc`. Set `HTTPS_PROXY`, `http_proxy`, or `NO_PROXY`
+in Neovim's environment to configure a proxy.
+
 Provider tables recursively override the built-in registry. Assign `false` to
 remove a provider, or set `default_registry = false` to use only configured
 providers. For a source-free provider, a table under `models[id]` adds or
@@ -589,8 +592,8 @@ setup cannot bypass it. A full Windows restart provides recovery evidence;
 sleep and hibernation do not. Never delete the inventory or registry state to
 bypass uncertain cleanup.
 
-`read_agent_documentation` and `update_plan` run in the parent process even
-when sandboxing is unavailable. Grant a custom Tool parent execution with
+`read_agent_documentation`, `update_plan`, and `web_search` run in the parent
+even when sandboxing is unavailable. Grant a custom Tool parent execution with
 `sandbox.parent_tools`: >lua
 
   local inspect = {
@@ -1615,8 +1618,8 @@ function to retain that authority, including retained process admission: >lua
 
 Toolsets and the reusable Loop accept `execute_tool(tool, arguments, ctx)`;
 Agent configuration rejects it in favor of `decorate_tool`. Replace authority
-with `agent:set_toolset()`. Model-produced arguments are schema-validated before
-execution.
+with `agent:set_toolset()`. For each call, the executor receives fresh copies
+of the Tool definition and the schema-validated arguments.
 
 `details` is Tool-owned JSON data. Executors may add an `execution` JSON
 object; both are retained in Session messages. Sandbox policy owns
@@ -1663,51 +1666,48 @@ individual constructors and `all()`.
 
                                                         *neoagent-web-search*
 
-Web search is opt-in. Enable it alongside your existing setup options: >lua
+To enable web search on Profiles that allow Tools: >lua
 
-  require("neoagent").setup({
-    web_search = { backend = "deepseek" },
-  })
+  require("neoagent").setup({ web_search = {} })
 <
 
-This adds `web_search` to the selected Profile's Tools without pinning a Profile
-or replacing its Tool list. Automatic provider-aware Profile selection still
-applies when changing Models. Profiles that prohibit Tools, including Chat,
-remain tool-free. Set `web_search = false` to disable the addition.
+Search is off by default, even in `all()`. An explicit
+`require("neoagent.tools").web_search(options)` in a Tool list takes
+precedence over the setup option.
 
-For an explicit Tool list, `require("neoagent.tools").web_search(options)`
-constructs the same Tool. An explicit `web_search` Tool takes precedence over
-the additive setting. No preset, including `all()`, includes `web_search` by
-default.
+`backend` defaults to `"auto"` and follows the selected inference provider:
 
-`backend` defaults to `"deepseek"`, currently the only available backend.
-Search works with any inference provider. The DeepSeek provider must remain
-configured and have credentials in `DEEPSEEK_API_KEY` or its Authentication
-entry in `auth.json`; see |neoagent-built-in-providers|. Stored credentials
-take precedence and are resolved for each call, so login and credential changes
-apply without recreating the Agent. Missing credentials fail before sending a
-request.
+  Provider          Backend    Search API
+  openai-codex      codex      ChatGPT subscription (Codex alpha API)
+  openai            openai     Metered Responses web search on supported Models
+  all others        deepseek   Metered DeepSeek Search API
 
-The Model calls `web_search` with `query`, optional `count` (default 10), and
-optional `include_content` (default false). DeepSeek accepts queries of 1–128
-Unicode characters and counts of 1–50. Results include titles, source URLs,
-summaries, available publication dates, and requested page content. Output is
-bounded; narrow the query or request fewer results if it is truncated.
-Compact cards preview the top sources. Expand a card to read the returned
-summaries and page content.
+Search uses the backend's credentials (|neoagent-built-in-providers|) and
+never retries on another backend. To use DeepSeek with any Model, including
+one behind an OpenAI gateway, set `web_search = { backend = "deepseek" }`.
 
-Authentication is backend-specific and optional. Search requests run in the
-parent process, including when the Agent's filesystem and command Tools are
-sandboxed. Backend credentials are never sent to sandbox workers. The DeepSeek
-backend uses its metered Search API: https://api-docs.deepseek.com/guides/search/
+The `"codex"` and `"openai"` backends require inference with the matching
+provider, endpoint, Model ID and account. OpenAI requires
+`https://api.openai.com/v1` and bills search to the same organization and
+project as inference. Configure `OpenAI-Organization` and `OpenAI-Project`
+in `providers.openai.request_opts.headers`. The Tool result's `usage` includes
+reported search tokens even if OpenAI refuses or cannot finish the answer.
+
+`query` must be nonblank and at most 128 Unicode characters. `count` (1–50,
+default 10) limits listed sources and previews, not links in the answer.
+Set `include_content = true` to request page content from DeepSeek.
+Expand the card to read the Tool output.
+
+Custom Model wrappers must return the original assistant message and Tool
+calls for Codex and OpenAI search. Executors must preserve search arguments.
 
 Responses advertises a Tool's `text_input` as a custom Tool with its grammar;
 local execution and Session storage use the canonical single-string argument
 object. Set `custom_tools = false` on a provider, Model, or Responses constructor
 for a JSON-only endpoint.
 
-Restricted workers recognize the shipped file, shell, search, `apply_patch`,
-and `view_image` implementations, including Pi's renamed file Tools. The
+Restricted workers recognize the shipped file, shell, `grep`, `find`,
+`apply_patch`, and `view_image` Tools, including Pi's renamed file Tools. The
 executor receives a copy with restricted `execute`; its other fields are
 unchanged. Custom Tool grants are described in |neoagent-sandbox|.
 

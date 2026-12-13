@@ -6,6 +6,7 @@ import io
 import os
 from pathlib import Path, PurePosixPath
 import platform
+import re
 import shutil
 import tarfile
 import tempfile
@@ -128,6 +129,9 @@ function uv.fs_lstat(path) end"""
     correct_definition(path, "---@field env table<string, string>", "---@field env? string[]")
     correct_definition(path, "---@field uid string", "---@field uid? integer")
     correct_definition(path, "---@field gid string", "---@field gid? integer")
+    # luv accepts a subset of getaddrinfo hints (see :help uv.getaddrinfo()).
+    hints = path.read_text().split("---@class uv.getaddrinfo.hints : table\n")[1].split("\n\n")[0]
+    correct_definition(path, hints, re.sub(r"(@field \w+) ", r"\1? ", hints))
     # Native luv exports the same uv table to standalone Lua states, including
     # libuv worker threads where Neovim's vim global is unavailable.
     (path.parent / "luv.lua").write_text("---@meta\n---@type uv\nlocal uv\nreturn uv\n")

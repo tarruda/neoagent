@@ -29,7 +29,7 @@ local function curl()
   if not executable("curl") then
     return
   end
-  local output = vim.fn.system({ "curl", "--version" })
+  local output = vim.fn.system({ "curl", "--disable", "--version" })
   local major, minor, patch = output:match("^curl%s+(%d+)%.(%d+)%.(%d+)")
   if vim.v.shell_error ~= 0 or not major then
     vim.health.error("could not determine the curl version")

@@ -501,6 +501,7 @@ end
 function Model:stream(opts)
   opts = request_preparation.copy(opts or {})
   assert(type(opts.messages) == "table", "messages are required")
+  local inference = request_stream.inference(self, opts)
   ---@type Neoagent.AssistantMessage?
   local message
   ---@type table<integer, Neoagent.CompletionsCall>
@@ -652,6 +653,7 @@ function Model:stream(opts)
 
         local child = request_stream.send(transport, request, opts, {
           on_event = process_payload,
+          on_encode = inference.on_encode,
           on_done_marker = function()
             done_seen = true
             calls_complete = true
@@ -689,14 +691,7 @@ function Model:stream(opts)
         local partial = partial_message(message, calls_complete, err)
         return { ok = false, message = partial, error = err }
       end
-      local message, message_err = semantic_message.normalize_model_response(outcome)
-      if not message then
-        return {
-          ok = false,
-          error = message_err,
-        }
-      end
-      return { ok = true, message = message, text = util.text_content(message.content) }
+      return inference.finish(outcome)
     end,
     {
       on_event = opts.on_event,

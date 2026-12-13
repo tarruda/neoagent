@@ -40,15 +40,15 @@ in architecture and implementation details in code.
 | `AGENTS.md` | Contributor constraints and workflow |
 | `tests/recordings/README.md` | Provider reproduction and replay fixtures |
 
-Update the canonical explanation when a contract changes. Do not append a
-narrative for each fix or repeat implementation details across documents.
-Keep algorithms and local sequencing in code, regression scenarios in tests,
-and examples short and copyable. Code changes alone do not require doc changes.
+If a fix restores documented behavior, add a regression test and leave the
+docs alone. When a contract changes, edit its existing explanation in one
+document and link to it elsewhere. Keep algorithms in code and examples
+short and copyable.
 
-Before committing documentation changes, review the full branch diff against
-its base; verify each addition belongs in that document and is not already
-explained elsewhere. See commit 18bd3dff8ab87dfdc877119cafc3804b9c329fd2 for a
-practical guidance on removing documentation slop.
+Before committing docs, review the full branch diff against its base. Read
+each changed section as a whole. For each addition, ask what the reader
+would miss if you removed it. Cut repetition and branch history. Examples:
+`9dfc8339` and `18bd3dff`.
 
 ## Setup and checks
 

@@ -212,19 +212,13 @@ local function compose_agent(resolved, runtime)
       if host_effects == nil then
         host_effects = require("applet").host_effects
       end
+      local session, auth, runtimes = assert(selected.session), assert(selected.auth), assert(selected.runtimes)
       return require("neoagent.agent").from_config(configured, {
         toolset = toolset,
-        session = assert(selected.session),
-        auth = assert(selected.auth),
-        runtimes = assert(selected.runtimes),
-        web_search = require("neoagent.web_search").new({
-          deepseek = function()
-            return require("neoagent.web_search.deepseek").create({
-              auth = assert(selected.auth),
-              runtime = assert(selected.runtimes).deepseek,
-            })
-          end,
-        }),
+        session = session,
+        auth = auth,
+        runtimes = runtimes,
+        bind_tool_context = require("neoagent.web_search.composition").new(auth, runtimes, session:id()),
         presenter = presenter,
         dialogs = dialogs,
         host_effects = host_effects,

@@ -563,13 +563,20 @@ time.sleep(60)]=]
     handle:terminate("test finished")
   end)
 
-  it("launches the selected executable independently of ambient PATHEXT", function()
+  local function renamed_cmd()
     local root = vim.fn.tempname()
     directories[#directories + 1] = root
     vim.fn.mkdir(root, "p")
+    -- A renamed cmd.exe receives argv[0] verbatim and can parse '/' as a switch.
+    local stem = (root .. "/helper"):gsub("/", "\\")
     local cmd = vim.fn.exepath("cmd.exe")
-    local target = root .. "/helper.exe"
-    assert(vim.uv.fs_copyfile(cmd, target))
+    assert(vim.uv.fs_copyfile(cmd, stem .. ".exe"))
+    return stem, cmd
+  end
+
+  it("launches the selected executable independently of ambient PATHEXT", function()
+    local stem, cmd = renamed_cmd()
+    local target = stem .. ".exe"
     assert(fs.write_all(target .. ".com", "invalid executable", "w", 448))
     local pathext, shell = vim.env.PATHEXT, vim.o.shell
     vim.env.PATHEXT, vim.o.shell = ".COM;.EXE", cmd
@@ -955,14 +962,10 @@ time.sleep(60)]=]
   end)
 
   it("selects the same executable for trailing-dot names in pipes and PTYs", function()
-    local root = vim.fn.tempname()
-    directories[#directories + 1] = root
-    vim.fn.mkdir(root, "p")
-    local cmd = vim.fn.exepath("cmd.exe")
-    assert(vim.uv.fs_copyfile(cmd, root .. "/helper.exe"))
-    assert(fs.write_all(root .. "/helper..exe", "invalid executable", "w", 448))
+    local stem = renamed_cmd()
+    assert(fs.write_all(stem .. "..exe", "invalid executable", "w", 448))
     for _, stdio in ipairs({ { kind = "pipes" }, { kind = "pty", columns = 80, rows = 24 } }) do
-      local selected = spec({ root .. "/helper.", "/d", "/s", "/c", "echo selected" }, stdio)
+      local selected = spec({ stem .. ".", "/d", "/s", "/c", "echo selected" }, stdio)
       local result = helper.complete(function()
         return owner:run(selected, { capture = { max_bytes = 8192 } })
       end)

@@ -70,17 +70,17 @@ jobs:
       - name: Install pinned test dependencies
         run: make deps
       - name: Collect native Linux coverage
-        if: matrix.neovim == 'stable'
+        if: matrix.neovim != 'nightly'
         run: make coverage-collect
       - uses: actions/upload-artifact@v4
-        if: matrix.neovim == 'stable'
+        if: matrix.neovim != 'nightly'
         with:
-          name: coverage-Linux
+          name: coverage-Linux-${{ matrix.neovim }}
           path: .coverage/collection.json
           include-hidden-files: true
           if-no-files-found: error
       - name: Run compatibility suite
-        if: matrix.neovim != 'stable'
+        if: matrix.neovim == 'nightly'
         run: make test test-http-live test-native-sandbox
       - name: Check performance budgets
         if: matrix.neovim == 'stable'
@@ -154,10 +154,13 @@ jobs:
       NEOAGENT_COVERAGE: "1"
     steps:
       - uses: actions/checkout@v5
-      - uses: rhysd/action-setup-vim@v1
-        with:
-          neovim: true
-          version: stable
+      - name: Install stable Neovim
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP "nvim-win64.zip"
+          Invoke-WebRequest -Uri "https://github.com/neovim/neovim/releases/download/stable/nvim-win64.zip" -OutFile $archive
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
+          (Resolve-Path "$env:RUNNER_TEMP/nvim-win64/bin").Path >> $env:GITHUB_PATH
       - name: Install pinned test dependency
         shell: pwsh
         run: |

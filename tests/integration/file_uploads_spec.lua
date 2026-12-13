@@ -272,7 +272,7 @@ describe("transparent provider image uploads", function()
     assert.are.equal(1, state.inspections)
   end)
 
-  it("keeps stored credentials authoritative and snapshots an ambient callback once", function()
+  it("keeps OpenAI upload and inference requests in the prepared billing scope", function()
     local state = provider("openai", "openai-responses")
     assert(state.auth.store:write("openai", { type = "api_key", key = "stored-key" }))
     assert.is_true(wait(state.model:stream({ files = state.store:files(), file_cache = state.store:file_cache(), messages = images(state), request_opts = { headers = {
@@ -282,6 +282,7 @@ describe("transparent provider image uploads", function()
     for _, request in ipairs(state.requests) do
       assert.are.equal("Bearer stored-key", rawget(assert(request.headers), "Authorization"))
       assert.are.equal("project-synthetic", rawget(assert(request.headers), "OpenAI-Project"))
+      assert.are.equal("organization-synthetic", rawget(assert(request.headers), "OpenAI-Organization"))
     end
   end)
 

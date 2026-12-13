@@ -75,6 +75,7 @@ function Model:stream(opts)
   assert(type(opts.messages) == "table", "messages are required")
   local compatible, compatibility_err = model_contract.compatible_context(self, opts.messages)
   assert(compatible, compatibility_err)
+  local inference = request_stream.inference(self, opts)
   ---@type Neoagent.ResponsesDecoder?
   local stream
   return async.run(
@@ -94,6 +95,7 @@ function Model:stream(opts)
         end, opts.tools)
         local child = request_stream.send(transport, request, opts, {
           on_event = stream.process,
+          on_encode = inference.on_encode,
         }, self._images)
         local transport_ok, transport_result = pcall(function()
           return child:await()
@@ -128,14 +130,7 @@ function Model:stream(opts)
         end
         return { ok = false, message = partial, error = err }
       end
-      local normalized, message_err = semantic_message.normalize_model_response(outcome)
-      if not normalized then
-        return {
-          ok = false,
-          error = message_err,
-        }
-      end
-      return { ok = true, message = normalized, text = util.text_content(normalized.content) }
+      return inference.finish(outcome)
     end,
     {
       on_event = opts.on_event,

@@ -2,6 +2,25 @@ local assert = require("luassert")
 local async = require("neoagent.async")
 
 describe("neoagent.async", function()
+  it("releases completed and failed Runs after their callers drop them", function()
+    local retained = setmetatable({}, { __mode = "v" })
+    local function finish()
+      local success = async.run(function()
+        return { ok = true }
+      end)
+      local failed = async.run(function()
+        error("request failed")
+      end)
+      assert.is_true(assert(success:result()).ok)
+      assert.is_false(assert(failed:result()).ok)
+      retained[1], retained[2] = success, failed
+    end
+    finish()
+    collectgarbage("collect")
+    collectgarbage("collect")
+    assert.is_nil((next(retained)))
+  end)
+
   it("awaits callbacks and schedules ordered completion", function()
     ---@type string[]
     local calls = {}

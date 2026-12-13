@@ -32,9 +32,7 @@ vim.api.nvim_create_autocmd("VimLeavePre", {
   callback = function() lifecycle("VimLeavePre") end,
 })
 
-local harness = assert(loadfile("scripts/applet-image-harness.lua"))
-assert(type(harness) == "function")
-harness()
+dofile("scripts/applet-image-harness.lua")
 assert(backend == "kitty")
 assert(layout_mode == "native" or layout_mode == "pane")
 local active = applet_image_harness(backend, layout_mode)

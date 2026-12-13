@@ -26,12 +26,12 @@ local function search_result(entries)
   local run = require("neoagent.agent_loop").run({
     model = model,
     messages = {},
-    tools = { tools.web_search() },
+    tools = { tools.web_search({ backend = "deepseek" }) },
     context = {
       web_search = function()
         return async.run(function()
           return { ok = true, results = entries }
-        end)
+        end), "deepseek"
       end,
     },
     commit_message = function()
@@ -72,8 +72,9 @@ end
 ---@param expanded? boolean
 ---@param width? integer
 ---@param arguments? Neoagent.JsonObject
+---@param backend? string
 ---@return string, Applet.PaneLayout
-local function rendered(selected, state, result, expanded, width, arguments)
+local function rendered(selected, state, result, expanded, width, arguments, backend)
   local block = {
     key = "search",
     kind = "tool",
@@ -81,7 +82,7 @@ local function rendered(selected, state, result, expanded, width, arguments)
     call = { id = "search", name = "web_search", arguments = arguments or { query = "Neoagent documentation" } },
     message = result,
   }
-  local tool = tools.web_search()
+  local tool = tools.web_search({ backend = backend or "deepseek" })
   local options = {
     width = (width or 64) - 2,
     surface_width = width or 64,
@@ -105,6 +106,10 @@ describe("web search cards", function()
         assert.matches("DeepSeek", text)
         assert.matches("Neoagent documentation", text)
         assert.is_nil((text:find("No results", 1, true)))
+        local automatic = rendered(selected, state, nil, false, nil, nil, "auto")
+        assert.matches("Searching web", automatic)
+        assert.matches("Neoagent documentation", automatic)
+        assert.is_nil((automatic:find("DeepSeek", 1, true)))
       end
     end
   end)

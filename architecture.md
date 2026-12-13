@@ -165,11 +165,12 @@ Explicitly granted parent Tools remain available. Bootstrap dependencies cannot
 override filesystem denials. Parent supervision enforces deadlines even when a
 worker is unresponsive.
 
-Opt-in web search receives a backend-neutral search capability from composition.
-Each backend defines its transport dependencies and optional authentication.
-DeepSeek borrows its provider's Authentication, transport, and Service use.
-Search requests run in the parent without exposing backend credentials to Tools
-or workers.
+Composition selects the web search backend and grants the bundled Tool one
+search per validated call. The Loop bounds that grant to the invocation.
+For Codex and OpenAI, the adapter identifies the inference request behind
+the call so composition can verify the account and billing scope. Search
+borrows the provider runtime in the parent; Tools and workers receive no
+credentials.
 
 RPC owns framing, ordering, bounded delivery, and request cancellation. Tool and
 process domains define their own execution lifetimes. A `WorkerLease` owns

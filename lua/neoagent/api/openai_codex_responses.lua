@@ -298,7 +298,7 @@ end
 
 ---@param value string
 ---@return string
-local function base_url(value)
+function M.base_url(value)
   local normalized = value:gsub("/+$", "")
   if normalized:sub(-10) == "/responses" then
     normalized = normalized:sub(1, -11)
@@ -645,7 +645,7 @@ end
 function M.new(opts)
   opts = util.copy(opts or {})
   assert(type(opts.base_url) == "string" and opts.base_url ~= "", "base_url is required")
-  opts.base_url = base_url(opts.base_url)
+  opts.base_url = M.base_url(opts.base_url)
   opts.profile = "codex"
   opts.native_compaction = true
   opts.response_status = rate_limit_status

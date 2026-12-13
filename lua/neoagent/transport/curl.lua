@@ -103,9 +103,7 @@ end
 local function request_input(command, request)
   local headers = header_lines(request.headers)
   if request.private_input then
-    -- curl accepts the small text payload as a literal in the same config
-    -- stream. Disable the user's curlrc before curl processes any options.
-    table.insert(command, 2, "--disable")
+    -- curl accepts the small text payload as a literal in the same config stream.
     vim.list_extend(command, { "--config", "-" })
     local config = { config_line("url", request.url) }
     for _, header in ipairs(headers) do
@@ -194,7 +192,8 @@ end
 local function build_command(request, header_path, stream)
   assert(type(request) == "table", "request must be a table")
   assert(type(request.url) == "string" and request.url ~= "", "request.url is required")
-  local command = { "curl" }
+  -- curl ignores its default configuration only when this is the first option.
+  local command = { "curl", "--disable" }
   if stream then
     command[#command + 1] = "--no-buffer"
   end
