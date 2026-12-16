@@ -442,19 +442,139 @@ local function row(value, spans)
   return { text = value, spans = kept }
 end
 
+---@param rows Neoagent.MarkdownInline[][]
+---@param widths integer[]
+---@param available integer
+---@param separator string
+---@return boolean
+local function fit_columns(rows, widths, available, separator)
+  -- Reserve each column's widest indivisible piece, then share spare space
+  -- without growing a column beyond its natural width.
+  local order = {}
+  for column, natural in ipairs(widths) do
+    local minimum = 1
+    for _, cells_value in ipairs(rows) do
+      for _, piece in ipairs(vim.fn.split(assert(cells_value[column]).text, separator)) do
+        minimum = math.max(minimum, width(piece))
+      end
+    end
+    available = available - minimum
+    if available < 0 then
+      return false
+    end
+    order[column] = { column = column, minimum = minimum, extra = natural - minimum }
+  end
+  table.sort(order, function(a, b)
+    return a.extra < b.extra or a.extra == b.extra and a.column < b.column
+  end)
+  for index, item in ipairs(order) do
+    local share = math.min(item.extra, math.floor(available / (#order - index + 1)))
+    widths[item.column] = item.minimum + share
+    available = available - share
+  end
+  return true
+end
+
+---@param cell Neoagent.MarkdownInline
+---@param limit integer
+---@return Neoagent.MarkdownInline[]
+local function wrap_cell(cell, limit)
+  if width(cell.text) <= limit then
+    return { cell }
+  end
+
+  local lines = {}
+  -- Highlights use byte offsets; only the wrap decision uses display columns.
+  local first, last, used = 0, 0, 0
+  ---@param next_first integer
+  local function flush(next_first)
+    if last > first then
+      local spans = {}
+      for _, span in ipairs(cell.spans) do
+        local left, right = math.max(first, span.col), math.min(last, span.end_col)
+        if left < right then
+          spans[#spans + 1] = { col = left - first, end_col = right - first, group = span.group }
+        end
+      end
+      lines[#lines + 1] = { text = cell.text:sub(first + 1, last), spans = spans }
+    end
+    first, last, used = next_first, next_first, 0
+  end
+
+  for gap, word in cell.text:gmatch("(%s*)(%S+)") do
+    local start, size = last + #gap, width(word)
+    if used + #gap + size > limit then
+      flush(start)
+    end
+    if size <= limit then
+      used = used + (start - last) + size
+      last = start + #word
+    else
+      -- Neovim keeps composing characters with their base when splitting at \zs.
+      for _, character in ipairs(vim.fn.split(word, [[\zs]])) do
+        local cells_used = width(character)
+        if used + cells_used > limit then
+          flush(last)
+        end
+        used, last = used + cells_used, last + #character
+      end
+    end
+  end
+  flush(last)
+  return lines
+end
+
+---@param cells_value Neoagent.MarkdownInline[][]
+---@param widths integer[]
+---@param index integer
+---@param header boolean
+---@return Neoagent.MarkdownRow
+local function table_line(cells_value, widths, index, header)
+  local prefix = "│ "
+  local line = { parts = { prefix }, spans = {}, length = #prefix }
+  for column, lines in ipairs(cells_value) do
+    local value = lines[index] or { text = "", spans = {} }
+    local start = append(line, pad(value.text, assert(widths[column])), value.spans)
+    if header then
+      line.spans[#line.spans + 1] = {
+        col = start,
+        end_col = start + #value.text,
+        group = "NeoagentMarkdownBold",
+      }
+    end
+    append(line, column == #widths and " │" or " │ ")
+  end
+  local value = table.concat(line.parts)
+  line.spans[#line.spans + 1] = {
+    col = 0,
+    end_col = #prefix,
+    group = "NeoagentMarkdownTableBorder",
+  }
+  line.spans[#line.spans + 1] = {
+    col = #value - #" │",
+    end_col = #value,
+    group = "NeoagentMarkdownTableBorder",
+  }
+  return row(value, line.spans)
+end
+
 ---@param source string[]
 ---@param first integer
 ---@param available integer
 ---@return Neoagent.MarkdownRow[]?, integer
 local function render_table(source, first, available)
   local values = { cells(assert(source[first])) }
+  local columns = #assert(values[1])
+  local budget = available - (3 * columns + 1)
+  if budget < columns then
+    return nil, first
+  end
   local index = first + 2
   while index <= #source and assert(source[index]):find("|", 1, true) and source[index] ~= "" do
     values[#values + 1] = cells(assert(source[index]))
     index = index + 1
   end
   local last = index - 1
-  local columns = #assert(values[1])
   ---@type Neoagent.MarkdownInline[][]
   local rendered = {}
   ---@type integer[]
@@ -467,11 +587,15 @@ local function render_table(source, first, available)
       widths[column] = math.max(widths[column] or 1, width(value.text))
     end
   end
-  local total = 3 * columns + 1
+  local total = 0
   for _, value in ipairs(widths) do
     total = total + value
   end
-  if total > available then
+  if
+    total > budget
+    and not fit_columns(rendered, widths, budget, [[\s\+]])
+    and not fit_columns(rendered, widths, budget, [[\zs]])
+  then
     return nil, first
   end
 
@@ -496,31 +620,15 @@ local function render_table(source, first, available)
   end
   border("┌", "┬", "┐")
   for row_index, cells_value in ipairs(rendered) do
-    local prefix = "│ "
-    local line = { parts = { prefix }, spans = {}, length = #prefix }
+    local wrapped, height = {}, 1
     for column, value in ipairs(cells_value) do
-      local start = append(line, pad(value.text, assert(widths[column])), value.spans)
-      if row_index == 1 then
-        line.spans[#line.spans + 1] = {
-          col = start,
-          end_col = start + #value.text,
-          group = "NeoagentMarkdownBold",
-        }
-      end
-      append(line, column == columns and " │" or " │ ")
+      local lines = wrap_cell(value, assert(widths[column]))
+      wrapped[column] = lines
+      height = math.max(height, #lines)
     end
-    local value = table.concat(line.parts)
-    line.spans[#line.spans + 1] = {
-      col = 0,
-      end_col = #prefix,
-      group = "NeoagentMarkdownTableBorder",
-    }
-    line.spans[#line.spans + 1] = {
-      col = #value - #" │",
-      end_col = #value,
-      group = "NeoagentMarkdownTableBorder",
-    }
-    result[#result + 1] = row(value, line.spans)
+    for line = 1, height do
+      result[#result + 1] = table_line(wrapped, widths, line, row_index == 1)
+    end
     if row_index == 1 or row_index < #rendered then
       border("├", "┼", "┤")
     end
