@@ -74,6 +74,76 @@ describe("neoagent markdown", function()
     assert.are.equal("| Name | Value |", narrow.lines[1])
   end)
 
+  it("wraps long table cells at words and keeps emphasis inside the grid", function()
+    local result = markdown.render(table.concat({
+      "| ID | Note |",
+      "| --- | --- |",
+      "| 7 | A **blue jay** hops |",
+      "| 8 | finch |",
+    }, "\n"), { width = 17 })
+    assert.are.same({
+      "┌────┬──────────┐",
+      "│ ID │ Note     │",
+      "├────┼──────────┤",
+      "│ 7  │ A blue   │",
+      "│    │ jay hops │",
+      "├────┼──────────┤",
+      "│ 8  │ finch    │",
+      "└────┴──────────┘",
+    }, result.lines)
+    assert.are.same({
+      { kind = "table", first = 0, last = 8, splittable = false },
+    }, result.markdown_blocks)
+    local bold = {}
+    for _, span in ipairs(result.highlights) do
+      if span.group == "NeoagentMarkdownBold" then
+        local line = assert(result.lines[span.row + 1])
+        bold[#bold + 1] = line:sub(span.col + 1, span.end_col)
+      end
+    end
+    assert.are.same({ "ID", "Note", "blue", "jay" }, bold)
+  end)
+
+  it("keeps whole words when other columns can wrap at spaces", function()
+    local source = "| Bird | Call |\n| --- | --- |\n| kestrel | ki ki ki |"
+    local result = markdown.render(source, { width = 18 })
+    assert.are.same({
+      "┌─────────┬──────┐",
+      "│ Bird    │ Call │",
+      "├─────────┼──────┤",
+      "│ kestrel │ ki   │",
+      "│         │ ki   │",
+      "│         │ ki   │",
+      "└─────────┴──────┘",
+    }, result.lines)
+  end)
+
+  it("reserves room for wide characters when splitting unbroken text", function()
+    local source = "| A | B |\n| --- | --- |\n| `鳥é巣` | abcdef |"
+    local result = markdown.render(source, { width = 10 })
+    assert.are.equal("│ 鳥 │ a │", result.lines[4])
+    assert.are.equal("│ é  │ b │", result.lines[5])
+    assert.are.equal("│ 巣 │ c │", result.lines[6])
+    assert.are.equal("│    │ f │", result.lines[9])
+    assert.are.equal("| A | B |", markdown.render(source, { width = 9 }).lines[1])
+  end)
+
+  it("reflows wrapped headers and body cells as the table streams and resizes", function()
+    local source = "| Tag | Site name | North | South |\n|---|---|---|---|\n| 2 | Willow"
+    local document = markdown.new():update(source, { width = 38 })
+    source = source .. " point | light rain at dawn | clear sky |"
+    local narrow = document:update(source, { width = 38 }):snapshot()
+    assert.are.same(markdown.render(source, { width = 38 }), narrow)
+    assert.matches("name", assert(narrow.lines[3]))
+    for _, line in ipairs(narrow.lines) do
+      assert.are.equal(38, vim.fn.strdisplaywidth(line))
+    end
+    local wide = document:update(source, { width = 80 }):snapshot()
+    assert.are.equal(5, #wide.lines)
+    assert.matches("light rain at dawn", assert(wide.lines[4]))
+    assert.are.same(narrow, document:update(source, { width = 38 }):snapshot())
+  end)
+
   it("keeps incomplete markup readable and handles escapes, images, and marker options", function()
     local result = markdown.render("\\*literal* and **open and `tick\n![alt](image.png)\ninvalid ~~ spaced ~~ strike\n+ plus", {
       preserve_markers = true,
