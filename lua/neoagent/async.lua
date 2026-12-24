@@ -642,13 +642,10 @@ function M.run(fn, opts)
     _completed = false,
     _cancelled = false,
   }, Run)
-  ---@async
-  local function execute()
-    managed[coroutine.running()] = run
-    return fn(run)
-  end
-  run._co = coroutine.create(execute)
-  resume_run(run)
+  -- Pass the Run as an argument so a LuaJIT trace cannot retain it through a wrapper closure.
+  run._co = coroutine.create(fn)
+  managed[run._co] = run
+  resume_run(run, run)
   return run
 end
 
