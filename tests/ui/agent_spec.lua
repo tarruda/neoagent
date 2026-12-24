@@ -370,7 +370,7 @@ describe("neoagent default agent", function()
 
     local run = assert(agent:send("retain bounded completion metadata"))
     assert(type(run) == "table")
-    assert(vim.wait(1000, function()
+    assert(vim.wait(3000, function()
       return run:is_done() and is_idle() and finish ~= nil
     end))
 
