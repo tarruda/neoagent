@@ -90,28 +90,10 @@ local diagnostic_codes = {
   upstream_error = true,
 }
 
----@param timer? uv.uv_timer_t
-local function close_timer(timer)
-  if timer and not timer:is_closing() then
-    timer:close()
-  end
-end
-
 ---@async
 ---@param milliseconds number
 local function delay(milliseconds)
-  return async.await(function(done)
-    local timer = assert(vim.uv.new_timer())
-    timer:start(math.max(1, math.floor(milliseconds)), 0, function()
-      timer:stop()
-      close_timer(timer)
-      done.resolve(true)
-    end)
-    return function()
-      timer:stop()
-      close_timer(timer)
-    end
-  end)
+  async.sleep(math.max(1, math.floor(milliseconds)))
 end
 
 ---@param minutes number

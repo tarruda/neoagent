@@ -4,13 +4,11 @@ local Applet = require("applet")
 local applet_input = require("applet.pane.input")
 local renderers = require("neoagent.ui.renderers")
 local neoagent_ui = require("neoagent.ui")
-local Details = require("neoagent.ui.panes.details")
 local Dialog = require("neoagent.ui.panes.dialog")
 local Input = require("neoagent.ui.panes.input")
 local view_handles = require("tests.helpers.view_handles")
 local Provider = require("neoagent.ui.panes.provider")
 local Providers = require("neoagent.ui.panes.providers")
-local Transcript = require("neoagent.ui.panes.transcript")
 
 ---@param value integer
 local function uint32(value)
@@ -376,10 +374,9 @@ describe("neoagent Applet View composition", function()
     assert.are.equal("draft", input:text())
     assert.are.same(cursor, input.pending_cursor)
 
-    input:set_state({
-      config = { mappings = { submit = "<C-g>" } },
+    input:set_config({
+      mappings = { submit = "<C-g>" },
       completion = false,
-      virtual_lines = {},
     })
     assert.are.equal("<C-g>", assert(input:mapping_bindings()[1]).lhs)
 
@@ -1842,7 +1839,6 @@ describe("neoagent Applet View composition", function()
     completion:set_input("")
     assert(completion:open())
     assert.is_true(completion.input:_complete())
-    completion.input:set_virtual_lines({ { { text = "status", style = "muted" } } })
     completion.input:set_config(completion.config)
     completion.input:replace_text("")
     applet_input.dispatch_action(completion.input.pane,

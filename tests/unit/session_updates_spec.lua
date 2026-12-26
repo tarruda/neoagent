@@ -110,7 +110,7 @@ describe("Session context updates", function()
       assert.are.equal("openai-codex", assert(session:checkpoint_identity()).provider)
       assert.are.equal(0, body_copies, "checkpoint lookup copied journal message bodies")
       if store then
-        store._leaf_id = "missing"
+        store._journal.leaf_id = "missing"
         local missing, err = session:checkpoint_identity()
         assert.is_nil(missing)
         assert.matches("entry not found", tostring(assert(err).detail))

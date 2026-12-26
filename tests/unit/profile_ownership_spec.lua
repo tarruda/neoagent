@@ -1,3 +1,4 @@
+local install_agent = require("tests.helpers.install_agent")
 local assert = require("luassert")
 local util = require("neoagent.util")
 local fake = require("tests.helpers.fake_model")
@@ -684,7 +685,7 @@ describe("Profile composition ownership", function()
       profile = "pi",
       sandbox = { enabled = true },
     })))
-    require("neoagent")._set_default(agent)
+    install_agent(agent)
     retain_applet(require("neoagent").applet())
     assert.is_true(require("neoagent").sandbox_info().enabled)
     assert(agent:set_toolset({ tools = {} }))

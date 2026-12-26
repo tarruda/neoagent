@@ -11,7 +11,7 @@ local M = {}
 ---@param messages unknown
 ---@param files? Neoagent.Files
 ---@return Neoagent.RequestMessage[]?, Neoagent.Error?
-function M.validate_request_messages(model, messages, files)
+local function validate_request_messages(model, messages, files)
   local normalized, message_err = semantic_message.normalize_request_list(messages)
   if not normalized then
     return nil, util.error("context", "Invalid prepared request messages", message_err)
@@ -79,6 +79,67 @@ end
 ---@alias Neoagent.RequestAcknowledgement fun()
 ---@alias Neoagent.PrepareRequestMessages async fun(messages: Neoagent.RequestMessage[], options: Neoagent.StreamOptions): Neoagent.RequestMessage[]?, Neoagent.Error?, Neoagent.RequestAcknowledgement?
 
+---@class Neoagent.RequestRecipe
+---@field model Neoagent.Model
+---@field system_prompt? string
+---@field prepare_request_messages? Neoagent.PrepareRequestMessages
+---@field prepare_request? Neoagent.PrepareRequest
+
+-- Return the working history separately from the projection in `call`.
+-- The caller can discard a candidate if steering arrives before acknowledgement.
+---@async
+---@param recipe Neoagent.RequestRecipe
+---@param call Neoagent.StreamOptions
+---@param messages Neoagent.RequestMessage[]
+---@param validated? boolean The Loop validates its initial history and every commit.
+---@return Neoagent.RequestMessage[]?, Neoagent.Error?, Neoagent.RequestAcknowledgement?
+function M.prepare_request(recipe, call, messages, validated)
+  call._preparation = request_preparation.new()
+  call.system_prompt = recipe.system_prompt
+  local acknowledge
+  if recipe.prepare_request_messages then
+    call.messages = messages
+    local replacement, err
+    replacement, err, acknowledge = recipe.prepare_request_messages(util.copy(messages), request_preparation.copy(call))
+    if assert(async.current()):is_cancelled() then
+      return nil, async.cancelled_error
+    end
+    if not replacement then
+      return nil, util.normalize_error(err, "context")
+    end
+    assert(
+      acknowledge == nil or type(acknowledge) == "function",
+      "prepare_request_messages acknowledgement must be a function"
+    )
+    messages = replacement
+    validated = false
+  end
+  if not validated then
+    local normalized, err = validate_request_messages(recipe.model, messages, call.files)
+    if not normalized then
+      return nil, err
+    end
+    messages = normalized
+  end
+  local projection = request_preparation.project(
+    recipe.prepare_request,
+    messages,
+    call.system_prompt,
+    call.tools or {},
+    call.files,
+    call._preparation
+  )
+  if recipe.prepare_request then
+    local compatible, err = require("neoagent.model").compatible_context(recipe.model, projection.messages)
+    if not compatible then
+      return nil, err
+    end
+  end
+  call.messages, call.system_prompt = projection.messages, projection.system_prompt
+  request_preparation.finalize(recipe.model, call)
+  return messages, nil, acknowledge
+end
+
 ---@class Neoagent.MessageEndEvent
 ---@field type "message_end"
 ---@field message Neoagent.ObservedMessage
@@ -130,10 +191,8 @@ end
 ---@field prepare_request? Neoagent.PrepareRequest
 ---@field commit_message Neoagent.MessageCommit
 
----@class Neoagent.PreparedAgentLoop<C>: Neoagent.RunOptions<Neoagent.AgentLoopResult, Neoagent.AgentLoopEvent>
----@field model Neoagent.Model
+---@class Neoagent.PreparedAgentLoop<C>: Neoagent.RunOptions<Neoagent.AgentLoopResult, Neoagent.AgentLoopEvent>, Neoagent.RequestRecipe
 ---@field messages Neoagent.RequestMessage[]
----@field system_prompt? string
 ---@field context? C
 ---@field _bind_tool_context? Neoagent.BindToolContext<C>
 ---@field commit_message Neoagent.MessageCommit
@@ -143,8 +202,6 @@ end
 ---@field execute_tool Neoagent.ToolExecutor<C>
 ---@field model_options Neoagent.StreamOverrides
 ---@field get_steering_messages Neoagent.SteeringMessages
----@field prepare_request_messages? Neoagent.PrepareRequestMessages
----@field prepare_request? Neoagent.PrepareRequest
 
 ---@generic C
 ---@param tool Neoagent.Tool<C>
@@ -269,7 +326,7 @@ function M.prepare(opts)
   assert(opts.system_prompt == nil or type(opts.system_prompt) == "string", "system_prompt must be a string")
   assert(opts.model_options == nil or object(opts.model_options), "model_options must be an object")
   local messages, message_err =
-    M.validate_request_messages(opts.model, opts.messages, opts.model_options and opts.model_options.files)
+    validate_request_messages(opts.model, opts.messages, opts.model_options and opts.model_options.files)
   assert(messages, message_err)
   assert(opts.on_event == nil or type(opts.on_event) == "function", "on_event must be a function")
   assert(opts.on_done == nil or type(opts.on_done) == "function", "on_done must be a function")
@@ -601,33 +658,6 @@ function M.run(opts)
       end
 
       ---@async
-      ---@param model_opts Neoagent.StreamOptions
-      ---@return Neoagent.AgentLoopFailure?, Neoagent.RequestAcknowledgement?
-      local function prepare_request(model_opts)
-        model_opts.messages = util.copy(working)
-        local replacement, err, acknowledge =
-          assert(prepared.prepare_request_messages)(util.copy(working), request_preparation.copy(model_opts))
-        if run:is_cancelled() then
-          return commit_failure(nil, async.cancelled_error)
-        end
-        if not replacement then
-          return commit_failure(nil, util.normalize_error(err, "context"))
-        end
-        local normalized, message_err =
-          M.validate_request_messages(prepared.model, replacement, prepared.model_options.files)
-        if not normalized then
-          return commit_failure(nil, assert(message_err))
-        end
-        assert(
-          acknowledge == nil or type(acknowledge) == "function",
-          "prepare_request_messages acknowledgement must be a function"
-        )
-        working = normalized
-        seen_calls = call_ids(working)
-        return nil, acknowledge
-      end
-
-      ---@async
       ---@return Neoagent.StreamOptions?, Neoagent.AgentLoopFailure?, Neoagent.RequestAcknowledgement?
       local function inference_request()
         -- Steering can arrive during any asynchronous preparation boundary.
@@ -644,31 +674,17 @@ function M.run(opts)
           end
           local model_opts = request_preparation.copy(prepared.model_options)
           ---@cast model_opts Neoagent.StreamOptions
-          model_opts._preparation = request_preparation.new()
-          model_opts.system_prompt = prepared.system_prompt
           model_opts.tools = util.copy(prepared.tool_schemas)
-          local acknowledge
-          if prepared.prepare_request_messages then
-            local prepare_err
-            prepare_err, acknowledge = prepare_request(model_opts)
-            if prepare_err then
-              return nil, prepare_err
-            end
-          end
-          local prepared_ok, err = pcall(function()
-            local projection = request_preparation.project(
-              prepared.prepare_request,
-              working,
-              model_opts.system_prompt,
-              model_opts.tools or {},
-              model_opts.files,
-              model_opts._preparation
-            )
-            model_opts.messages, model_opts.system_prompt = projection.messages, projection.system_prompt
-            request_preparation.finalize(prepared.model, model_opts)
-          end)
+          local prepared_ok, history, err, acknowledge = pcall(M.prepare_request, prepared, model_opts, working, true)
           if not prepared_ok then
-            return nil, commit_failure(nil, util.normalize_error(err, "context"))
+            return nil, commit_failure(nil, util.normalize_error(history, "context"))
+          end
+          if not history then
+            return nil, commit_failure(nil, assert(err))
+          end
+          if history ~= working then
+            working = history
+            seen_calls = call_ids(working)
           end
           if run:is_cancelled() then
             return nil, commit_failure(nil, async.cancelled_error)

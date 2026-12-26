@@ -16,6 +16,22 @@ local function finish(run)
 end
 
 describe("neoagent.compaction_planning", function()
+  it("rejects an invalid system prompt even without a projection hook", function()
+    local session = assert(Session.new())
+    assert(session:append({ role = "user", content = "First" }))
+    assert(session:append({ role = "user", content = "Second" }))
+    local ok, err = pcall(plan_compaction, compaction.local_component, {
+      model = fake_model.new(),
+      path = assert(session:path()),
+      messages = assert(session:context_messages()),
+      system_prompt = "Invalid \255",
+      configured = { keep_recent_tokens = 1 },
+      force = true,
+    })
+    assert.is_false(ok)
+    assert.matches("invalid projected system prompt", tostring(err))
+  end)
+
   it("retains the first fitting suffix with a non-monotonic Model estimate", function()
     for _, component in ipairs({ compaction.local_component, require("neoagent.compaction.prefix").component }) do
       local session = assert(Session.new())

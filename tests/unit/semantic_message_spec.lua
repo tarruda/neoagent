@@ -222,6 +222,10 @@ describe("neoagent semantic messages", function()
         pattern = "unsupported field",
       },
       {
+        messages = { { role = "user", content = { { type = "text", text = "hello", extra = true } } } },
+        pattern = "text has unsupported field: extra",
+      },
+      {
         messages = { { role = "user", content = { {
           type = "image", data = "not base64", mimeType = "image/png",
         } } } },

@@ -587,6 +587,62 @@ local function normalize_usage(value)
   return util.copy(value)
 end
 
+---@param block unknown
+---@param transient? boolean
+---@return Neoagent.ImageBlock?, string?
+function M.normalize_image(block, transient)
+  if not object(block) or block.type ~= "image" then
+    return failure("image block is required")
+  end
+  local valid, err = fields(block, block_fields.image, "image")
+  if not valid then
+    return nil, err
+  end
+  local result = util.copy(block)
+  if not files.valid_id(result.file_id) then
+    return failure("image file_id must be a lowercase SHA-256 digest")
+  end
+  if not finite(result.bytes) or result.bytes <= 0 or result.bytes % 1 ~= 0 then
+    return failure("image bytes must be a positive integer")
+  end
+  result.mime_type, err = mime_type(result.mime_type)
+  if not result.mime_type then
+    return nil, err
+  end
+  if result.detail ~= nil and result.detail ~= "high" and result.detail ~= "original" then
+    return nil, "image detail must be high or original"
+  end
+  valid, err = check_optional_string(result.filename, "image filename", MAX_ID_BYTES)
+  if not valid then
+    return nil, err
+  end
+  valid, err = check_optional_string(result.id, "image id", MAX_ID_BYTES)
+  if not valid then
+    return nil, err
+  end
+  if transient and result.id == nil then
+    return failure("transient image id is required")
+  end
+  if result.revision ~= nil then
+    local revision_type = type(result.revision)
+    if revision_type == "string" then
+      valid, err = check_string(result.revision, "image revision", MAX_TYPE_BYTES)
+      if not valid then
+        return nil, err
+      end
+    elseif not finite(result.revision) then
+      return failure("image revision must be finite text or a number")
+    end
+  elseif transient then
+    return failure("transient image revision is required")
+  end
+  if not transient then
+    result.id, result.revision = nil, nil
+  end
+  ---@cast result Neoagent.ImageBlock
+  return result
+end
+
 ---@param value unknown
 ---@param role Neoagent.MessageRole
 ---@param transient? boolean
@@ -600,8 +656,10 @@ local function normalize_block(value, role, transient)
   if type(block_type) ~= "string" or not role_blocks[role][block_type] then
     return failure("unsupported content block: " .. tostring(block_type))
   end
-  -- The role whitelist restricts the tag to these four block schemas.
-  ---@cast block_type 'text'|'thinking'|'toolCall'|'image'
+  if block_type == "image" then
+    return M.normalize_image(value, transient)
+  end
+  ---@cast block_type 'text'|'thinking'|'toolCall'
   local valid, err = fields(value, block_fields[block_type], block_type)
   if not valid then
     return nil, err
@@ -682,47 +740,6 @@ local function normalize_block(value, role, transient)
     if not valid then
       return nil, err
     end
-  else
-    if not files.valid_id(result.file_id) then
-      return failure("image file_id must be a lowercase SHA-256 digest")
-    end
-    if not finite(result.bytes) or result.bytes <= 0 or result.bytes % 1 ~= 0 then
-      return failure("image bytes must be a positive integer")
-    end
-    result.mime_type, err = mime_type(result.mime_type)
-    if not result.mime_type then
-      return nil, err
-    end
-    if result.detail ~= nil and result.detail ~= "high" and result.detail ~= "original" then
-      return nil, "image detail must be high or original"
-    end
-    valid, err = check_optional_string(result.filename, "image filename", MAX_ID_BYTES)
-    if not valid then
-      return nil, err
-    end
-    valid, err = check_optional_string(result.id, "image id", MAX_ID_BYTES)
-    if not valid then
-      return nil, err
-    end
-    if transient and result.id == nil then
-      return failure("transient image id is required")
-    end
-    if result.revision ~= nil then
-      local revision_type = type(result.revision)
-      if revision_type == "string" then
-        valid, err = check_string(result.revision, "image revision", MAX_TYPE_BYTES)
-        if not valid then
-          return nil, err
-        end
-      elseif not finite(result.revision) then
-        return failure("image revision must be finite text or a number")
-      end
-    elseif transient then
-      return failure("transient image revision is required")
-    end
-    if not transient then
-      result.id, result.revision = nil, nil
-    end
   end
   -- All fields of the selected variant have now passed validation.
   ---@cast result Neoagent.Block
@@ -766,20 +783,6 @@ local function normalize_content(content, role, transient)
     result[block_index] = normalized
   end
   return result
-end
-
----@param block unknown
----@param opts? Neoagent.ContentOptions
----@return Neoagent.ImageBlock? image
----@return string? error
-function M.normalize_image(block, opts)
-  if type(block) ~= "table" or block.type ~= "image" then
-    return failure("image block is required")
-  end
-  local normalized, err = normalize_block(block, "user", opts and opts.transient == true)
-  -- Normalization preserves the image tag checked above.
-  ---@cast normalized Neoagent.ImageBlock?
-  return normalized, err
 end
 
 ---@param message unknown

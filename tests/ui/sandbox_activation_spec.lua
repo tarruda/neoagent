@@ -89,12 +89,9 @@ describe("neoagent sandbox activation warning", function()
     assert(neo:set_toolset(toolset))
     local chat = require("neoagent").new(chat_options, { runtimes = {} })
     agents = { neo, chat }
-    local window = NeoagentApplet._from_agents({
+    local window = NeoagentApplet.new({
       agents = agents,
       active = active == "Chat" and 2 or 1,
-      config = util.copy(neo_options.ui),
-      _view = neo_options._view,
-      persistence = neo_options.persistence,
     })
     windows[#windows + 1] = window
     return window

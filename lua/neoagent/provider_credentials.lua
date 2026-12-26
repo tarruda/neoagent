@@ -237,12 +237,6 @@ function ProviderCredentials:cache_identity()
   return identity
 end
 
----@param method_id unknown
----@return boolean
-function ProviderCredentials:uses_method(method_id)
-  return provider_auth.uses(self.provider, method_id)
-end
-
 M.new = ProviderCredentials.new
 M.ProviderCredentials = ProviderCredentials
 

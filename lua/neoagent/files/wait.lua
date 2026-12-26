@@ -13,38 +13,21 @@ end
 ---@param now? fun(): number
 function M.until_ready(predicate, deadline, now)
   now = now or M.now
-  async.await(function(done)
-    local timer = assert(vim.uv.new_timer(), "could not create file preparation timer")
-    local closed = false
-    local function close()
-      if closed then
-        return
-      end
-      closed = true
-      timer:stop()
-      timer:close()
+  local run = assert(async.current())
+  while true do
+    local ready = not run:is_cancelled() and predicate()
+    if run:is_cancelled() then
+      error(async.cancelled_error, 0)
     end
-    ---@type fun()
-    local check
-    check = function()
-      if closed then
-        return
-      end
-      local ok, ready = pcall(predicate)
-      local remaining = deadline - now()
-      if not ok or remaining <= 0 then
-        close()
-        done.reject(not ok and ready or util.error("files", "Image preparation timed out"))
-      elseif ready then
-        close()
-        done.resolve(true)
-      else
-        timer:start(math.min(25, math.max(1, math.floor(remaining))), 0, vim.schedule_wrap(check))
-      end
+    local remaining = deadline - now()
+    if remaining <= 0 then
+      error(util.error("files", "Image preparation timed out"), 0)
     end
-    check()
-    return close
-  end)
+    if ready then
+      return
+    end
+    async.sleep(math.min(25, math.max(1, math.floor(remaining))))
+  end
 end
 
 -- Subscribe without adopting the producer as a child Run: another request
@@ -56,47 +39,18 @@ end
 ---@param now fun(): number
 ---@return Neoagent.RunResult<T>
 function M.completed(run, deadline, now)
-  if deadline <= now() then
+  local remaining = deadline - now()
+  if remaining <= 0 then
     error(util.error("files", "Image preparation timed out"), 0)
   end
-  if run:is_done() then
-    return assert(run:result())
-  end
-  return async.await(function(done)
-    local timer = assert(vim.uv.new_timer())
-    ---@type Neoagent.AwaitCallbacks<Neoagent.RunResult<T>>?
-    local pending = done
-    local function close()
-      pending = nil
-      if not timer:is_closing() then
-        timer:stop()
-        timer:close()
-      end
+  if not run:is_done() then
+    local completion = async.notification()
+    run:_listen(completion.notify)
+    if not completion.wait(math.ceil(remaining)) or deadline <= now() then
+      error(util.error("files", "Image preparation timed out"), 0)
     end
-    timer:start(
-      math.max(1, math.ceil(deadline - now())),
-      0,
-      vim.schedule_wrap(function()
-        local current = pending
-        close()
-        if current then
-          current.reject(util.error("files", "Image preparation timed out"))
-        end
-      end)
-    )
-    run:_listen(function(result)
-      local current = pending
-      close()
-      if current then
-        if deadline <= now() then
-          current.reject(util.error("files", "Image preparation timed out"))
-        else
-          current.resolve(result)
-        end
-      end
-    end)
-    return close
-  end)
+  end
+  return assert(run:result())
 end
 
 return M

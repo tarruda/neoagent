@@ -1400,7 +1400,7 @@ describe("transcript history", function()
     local agent = agent_for(session)
     assert(session:append_compaction({ summary = "small current context", tokens_before = 100 }))
     assert(session:append({ role = "user", content = "new tip" }))
-    local excluded = assert(assert(session._by_id[ids.first]).message).content
+    local excluded = assert(assert(session._journal.by_id[ids.first]).message).content
     util.copy = function(value, seen)
       assert.are_not.equal(excluded, value, "Agent copied an excluded historical message body")
       return copy(value, seen)

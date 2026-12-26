@@ -283,11 +283,11 @@ describe("Agent Applet boundaries", function()
     value:bind(owned)
     assert(value:open())
     local session = owned:get_session()
-    session._leaf_id = "unavailable"
+    session._journal.leaf_id = "unavailable"
     assert.is_nil((assert(assert(record.view).callbacks.on_transcript_navigate)("previous")))
     assert.matches("Failed to build session transcript", assert(record.notification)[1])
     assert.are.equal(vim.log.levels.ERROR, assert(record.notification)[2])
-    session._leaf_id = nil
+    session._journal.leaf_id = nil
   end)
 
   it("bounds volatile input history within its Workspace", function()
@@ -470,9 +470,12 @@ describe("Agent Applet boundaries", function()
       view = view_factory(record),
     })
     assert.are.equal(owned_agent, value:bind(owned_agent))
-    local context, context_err = value:set_draft_context({ model = "other" })
-    assert.is_nil(context)
-    assert.matches("bound Agent", assert(context_err).message)
+    assert.has_error(function()
+      value:publish_draft({}, {
+        profile = "pi", label = "Other", context = { model = "other" }, callbacks = {},
+        config = value.config, renderer = value.renderer, persistence = assert(value.persistence),
+      })
+    end, "Draft publication requires its owner")
     assert(value:open())
     local callbacks = assert(record.view).callbacks
     local level = assert(callbacks.on_cycle_thinking)()
@@ -1158,6 +1161,7 @@ describe("Agent Applet boundaries", function()
     assert.are.equal(prepare_error, err)
 
     fake_agent.prepare = function() return true end
+    value.input_value = "queued"
     value:_queue_submission(fake_agent, "queued", false, 7, "steering")
     run, err = value:send("queued")
     assert(run, err and err.message)
@@ -1386,20 +1390,6 @@ describe("Agent Applet boundaries", function()
     })
     assert(value:open())
     local view = assert(record.view)
-    assert.are.equal("first", assert(value:set_draft_context({ model = "first" })).model)
-    assert.are.equal("first", view.context.model)
-    local set_context = view.set_context
-    function view:set_context(candidate)
-      if candidate.model == "rejected" then
-        return nil, util.error("ui", "context publication rejected")
-      end
-      return set_context(self, candidate)
-    end
-    local context, context_err = value:set_draft_context({ model = "rejected" })
-    assert.is_nil(context)
-    assert.matches("context publication rejected", assert(context_err).message)
-    assert.are.equal("first", value.draft_context.model)
-    assert.are.equal("first", view.context.model)
     local invalid_style, invalid_style_err = value:set_transcript_style(vim.json.decode('"unknown"'))
     assert.is_nil(invalid_style)
     assert.matches("invalid transcript style", assert(invalid_style_err).message)

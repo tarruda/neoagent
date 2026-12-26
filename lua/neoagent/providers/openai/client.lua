@@ -23,16 +23,12 @@ local M = {}
 ---@field cached_input_tokens integer
 ---@field output_tokens integer
 
----@class Neoagent.OpenAIOrganizationCost
----@field currency string
----@field value number
-
 ---@class Neoagent.OpenAIOrganizationSuccess
 ---@field ok true
 ---@field start_time integer
 ---@field end_time integer
 ---@field usage Neoagent.OpenAIOrganizationUsage
----@field costs Neoagent.OpenAIOrganizationCost[]
+---@field costs Neoagent.OrganizationCost[]
 
 ---@class Neoagent.OpenAIReportingPage: Neoagent.JsonObject
 ---@field has_more boolean
@@ -143,7 +139,7 @@ local function parse_usage(value)
 end
 
 ---@param value Neoagent.JsonValue
----@return Neoagent.OpenAIOrganizationCost[]?, "incomplete"|"invalid"?
+---@return Neoagent.OrganizationCost[]?, "incomplete"|"invalid"?
 local function parse_costs(value)
   local parsed = page(value)
   if not parsed or parsed.has_more then

@@ -124,7 +124,7 @@ function M.configuration(snapshot, profile, overrides, workspace)
   if defaults == nil then
     defaults = {}
   end
-  local configured = config.extend(snapshot.config, config.merge_agent_options(defaults, explicit))
+  local configured = config.for_agent(snapshot.config, config.merge_agent_options(defaults, explicit))
   local fs = require("neoagent.fs")
   local directory = fs.normalize(configured.persistence.directory)
   if not fs.is_absolute(directory) then

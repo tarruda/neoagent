@@ -36,17 +36,13 @@ local M = {}
 ---@field context_messages? Neoagent.ContextMessages
 ---@field session_state? Neoagent.RequestStateInput
 
----@class Neoagent.PreparedChat<C>
----@field model Neoagent.Model
----@field system_prompt? string
+---@class Neoagent.PreparedChat<C>: Neoagent.RequestRecipe
 ---@field tools Neoagent.Tool<C>[]
 ---@field model_options Neoagent.StreamOverrides
 ---@field context? C
 ---@field _bind_tool_context? Neoagent.BindToolContext<C>
 ---@field execute_tool Neoagent.ToolExecutor<C>
 ---@field get_steering_messages Neoagent.SteeringMessages
----@field prepare_request_messages? Neoagent.PrepareRequestMessages
----@field prepare_request? Neoagent.PrepareRequest
 ---@field commit_message Neoagent.MessageCommit
 ---@field on_event? fun(event: Neoagent.AgentLoopEvent)
 ---@field on_done? fun(result: Neoagent.ChatResult)
@@ -336,39 +332,10 @@ function M.send(session, prompt, opts)
         local model_opts = model_options(session, prepared.model_options)
         model_opts._turn = model_opts._turn or run
         ---@cast model_opts Neoagent.StreamOptions
-        model_opts.messages = context_messages(session, prepared)
-        model_opts._preparation = request_preparation.new()
-        model_opts.system_prompt = prepared.system_prompt
-        local acknowledge
-        if prepared.prepare_request_messages then
-          local replacement, prepare_err
-          replacement, prepare_err, acknowledge =
-            prepared.prepare_request_messages(util.copy(model_opts.messages), request_preparation.copy(model_opts))
-          if not replacement then
-            return finish_result({ ok = false, error = util.normalize_error(prepare_err, "context") }, session)
-          end
-          assert(
-            acknowledge == nil or type(acknowledge) == "function",
-            "prepare_request_messages acknowledgement must be a function"
-          )
-          model_opts.messages = replacement
+        local history, err, acknowledge = agent_loop.prepare_request(prepared, model_opts, context_messages(session, prepared))
+        if not history then
+          return finish_result({ ok = false, error = assert(err) }, session)
         end
-        local normalized, validation_err =
-          agent_loop.validate_request_messages(prepared.model, model_opts.messages, model_opts.files)
-        if not normalized then
-          return finish_result({ ok = false, error = assert(validation_err) }, session)
-        end
-        local projection = require("neoagent.api.request_preparation").project(
-          prepared.prepare_request,
-          normalized,
-          model_opts.system_prompt,
-          {},
-          model_opts.files,
-          model_opts._preparation
-        )
-        model_opts.messages = projection.messages
-        model_opts.system_prompt = projection.system_prompt
-        request_preparation.finalize(prepared.model, model_opts)
         if run:is_cancelled() then
           return finish_result({ ok = false, error = async.cancelled_error }, session)
         end

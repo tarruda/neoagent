@@ -1,3 +1,4 @@
+local install_agent = require("tests.helpers.install_agent")
 local assert = require("luassert")
 local async = require("neoagent.async")
 local fake_model = require("tests.helpers.fake_model")
@@ -68,12 +69,9 @@ describe("neoagent direct Agent Applets", function()
   end
 
   ---@param values Neoagent.Agent[]
-  ---@param opts Partial<Neoagent.AppletFromAgentsOptions>?
-  local function window(values, opts)
-    ---@type Neoagent.AppletFromAgentsOptions
-    local supplied = { agents = values }
-    for key, value in pairs(opts or {}) do supplied[key] = value end
-    local applet = neoagent._new_applet(supplied)
+  ---@param shell? Neoagent.ProviderShell
+  local function window(values, shell)
+    local applet = require("neoagent.applet").new({ agents = values, provider_shell = shell })
     applets[#applets + 1] = applet
     return applet
   end
@@ -320,7 +318,7 @@ describe("neoagent direct Agent Applets", function()
     end
     local first = make("first", fake_model.new({}))
     local second = make("second", fake_model.new({}))
-    local owner = window({ first, second }, { provider_shell = shell })
+    local owner = window({ first, second }, shell)
     assert(owner:open())
     assert(owner:set_provider_shell(true))
     local first_view = owner:view()
@@ -498,15 +496,15 @@ describe("neoagent direct Agent Applets", function()
     assert.is_true(second_owner:is_open())
     assert.is_true(first_owner:is_open())
 
-    assert.has_error(function() neoagent._set_default(first) end,
+    assert.has_error(function() install_agent(first) end,
       "Agent Applet already has an owner")
     first_owner:destroy()
-    assert.are.equal(second, neoagent._set_default(first))
+    assert.are.equal(second, install_agent(first))
     applets[#applets + 1] = neoagent.applet()
     assert.are.equal(first, neoagent.default())
     local invalid = {}
     assert.has_error(function()
-      neoagent._set_default(invalid --[[@as Neoagent.Agent]])
+      install_agent(invalid --[[@as Neoagent.Agent]])
     end)
     assert.has_error(function()
       neoagent._set_default_applet(invalid --[[@as Neoagent.NeoagentApplet]])

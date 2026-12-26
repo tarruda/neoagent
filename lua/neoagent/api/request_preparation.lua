@@ -1,6 +1,6 @@
-local util = require("neoagent.util")
-
+local estimate = require("neoagent.api.request_estimate")
 local semantic = require("neoagent.semantic_message")
+local util = require("neoagent.util")
 local M = {}
 
 ---@class Neoagent.PreparedRequest
@@ -16,11 +16,6 @@ local M = {}
 ---@field options table
 ---@field dependency? table
 ---@field value table
-
----@class Neoagent.RequestBudget
----@field owner Neoagent.Model Borrowed Model whose request was budgeted.
----@field options table
----@field operation "compact"|false
 
 ---@class Neoagent.InferenceRoute
 ---@field provider string
@@ -60,18 +55,6 @@ function M.copy(call)
   return util.copy(call, dependencies)
 end
 
----@param call Neoagent.RequestOptions
----@return table
-local function inputs(call)
-  local result = {}
-  for key, value in pairs(call) do
-    if key ~= "_preparation" and key ~= "_turn" and key ~= "on_event" and key ~= "on_done" then
-      result[key] = value
-    end
-  end
-  return util.copy(result)
-end
-
 ---@generic T: table
 ---@param owner table
 ---@param call Neoagent.RequestOptions
@@ -83,7 +66,7 @@ function M.reuse(owner, call, prepare, dependency)
   if not scope then
     return prepare()
   end
-  local options = inputs(call)
+  local options = estimate.inputs(call)
   local previous = scope.layers[owner]
   if
     previous
@@ -116,7 +99,7 @@ function M.plan(owner, call, operation, prepare, api_key)
   if not scope then
     return prepare(resolved)
   end
-  local options, credentials = inputs(call), { api_key = resolved }
+  local options, credentials = estimate.inputs(call), { api_key = resolved }
   local previous = scope.request
   if
     previous
@@ -152,18 +135,10 @@ function M.estimate(call, plan)
   return plan.input_tokens
 end
 
----@param owner Neoagent.Model
----@param call Neoagent.RequestOptions
----@param operation? "compact"
-function M.record_budget(owner, call, operation)
-  local scope = call._preparation
-  if scope then
-    scope.budget = {
-      owner = owner,
-      options = inputs(call),
-      operation = operation or false,
-    }
-  end
+local function stale_request()
+  local err = util.error("model", "Request content changed after budget validation; prepare the request again")
+  err.code, err.retryable = "stale_request_preparation", false
+  error(err, 0)
 end
 
 ---@param call Neoagent.RequestOptions
@@ -177,7 +152,7 @@ function M.validate_candidate(call, owner, operation)
   if budget then
     valid = (owner == nil or budget.owner == owner)
       and budget.operation == (operation or false)
-      and vim.deep_equal(inputs(call), budget.options)
+      and vim.deep_equal(estimate.inputs(call), budget.options)
   end
   if estimated then
     valid = valid
@@ -186,9 +161,7 @@ function M.validate_candidate(call, owner, operation)
       and vim.deep_equal(call.tools, estimated.options.tools)
   end
   if not valid then
-    local err = util.error("model", "Request content changed after budget validation; prepare the request again")
-    err.code, err.retryable = "stale_request_preparation", false
-    error(err, 0)
+    stale_request()
   end
 end
 
@@ -201,7 +174,7 @@ end
 function M.finalize(owner, call, operation)
   local scope = assert(call._preparation, "Request preparation is required")
   if not scope.estimated and not scope.budget then
-    require("neoagent.api.request_estimate").request(owner, call, operation)
+    estimate.request(owner, call, operation)
   end
   M.validate_candidate(call, owner, operation)
 end
@@ -226,10 +199,7 @@ function M.validate_execution(call, plan)
     or not vim.deep_equal(plan.prompt_prefix, previous.prompt_prefix)
     or plan.input_tokens ~= previous.input_tokens
   then
-    local err = util.error("model", "Request content changed after budget validation; prepare the request again")
-    err.code = "stale_request_preparation"
-    err.retryable = false
-    error(err, 0)
+    stale_request()
   end
 end
 
@@ -241,6 +211,11 @@ end
 ---@field tools Neoagent.ToolDefinition[]
 
 ---@alias Neoagent.PrepareRequest async fun(request: Neoagent.InferenceRequest): Neoagent.RequestProjection?
+
+---@param prompt? string
+function M.validate_system_prompt(prompt)
+  assert(prompt == nil or type(prompt) == "string" and util.is_valid_utf8(prompt), "invalid projected system prompt")
+end
 
 ---@async
 ---@param callback? Neoagent.PrepareRequest
@@ -271,11 +246,7 @@ function M.project(callback, messages, system_prompt, tools, files, preparation)
   for key in pairs(projection) do
     assert(key == "messages" or key == "system_prompt", "unsupported request projection field: " .. tostring(key))
   end
-  assert(
-    projection.system_prompt == nil
-      or type(projection.system_prompt) == "string" and util.is_valid_utf8(projection.system_prompt),
-    "invalid projected system prompt"
-  )
+  M.validate_system_prompt(projection.system_prompt)
   local normalized, err = semantic.normalize_request_list(projection.messages)
   assert(normalized, "invalid request projection: " .. tostring(err))
   if callback then

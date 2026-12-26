@@ -81,10 +81,8 @@ local M = {}
 ---@field _persisted boolean
 ---@field _projection Neoagent.SessionProjectionState
 ---@field _context_messages? Neoagent.RequestMessage[]
----@field _entries Neoagent.JournalEntry[]
----@field _by_id Neoagent.JournalIndex
+---@field _journal Neoagent.Journal
 ---@field _pending Neoagent.JournalEntry[]
----@field _leaf_id? string
 ---@field _state Neoagent.SelectionState
 ---@field _file_identity? Neoagent.FileIdentity
 ---@field _parent_session? string
@@ -107,16 +105,6 @@ local function session_lock(path)
     timeout_ms = INDEX_LOCK_TIMEOUT_MS,
     poll_ms = INDEX_LOCK_POLL_MS,
   })
-end
-
----@param bytes? integer
----@return string
-local function random_id(bytes)
-  return (
-    assert(vim.uv.random(bytes or 8)):gsub(".", function(char)
-      return string.format("%02x", char:byte())
-    end)
-  )
 end
 
 ---@param message string
@@ -285,7 +273,7 @@ end
 ---@return true?, string?
 local function rebuild(store)
   store._context_messages = nil
-  local projection, err = tree.indexed_projection(store._by_id, store._leaf_id or vim.NIL)
+  local projection, err = tree.indexed_projection(store._journal.by_id, store._journal.leaf_id or vim.NIL)
   if not projection then
     return nil, err
   end
@@ -318,17 +306,14 @@ end
 ---@return_overload nil, string?
 local function commit_entry(store, entry)
   local stored = util.copy(entry)
-  store._entries[#store._entries + 1] = stored
-  store._by_id[stored.id] = stored
+  tree.commit_entry(store._journal, stored)
   if stored.type == "leaf" then
-    store._leaf_id = stored.target_id ~= vim.NIL and stored.target_id or nil
     local rebuilt, err = rebuild(store)
     if not rebuilt then
       return nil, err
     end
     return true, { type = "replace", messages = util.copy(store._projection.messages) }
   end
-  store._leaf_id = stored.id
   local messages = project_append(store, stored)
   return true, { type = "append", messages = util.copy(messages) }
 end
@@ -356,7 +341,7 @@ end
 ---@return Neoagent.RequestMessage[]?, Neoagent.Error?
 function Store:context_messages()
   if not self._context_messages then
-    local messages, err = tree.indexed_context_messages(self._by_id, self._leaf_id or vim.NIL)
+    local messages, err = tree.indexed_context_messages(self._journal.by_id, self._journal.leaf_id or vim.NIL)
     if not messages then
       return nil, storage_error("Failed to build session context", err)
     end
@@ -367,7 +352,7 @@ end
 
 ---@return Neoagent.NativeContextIdentity?, Neoagent.Error?
 function Store:checkpoint_identity()
-  local identity, err = tree.indexed_checkpoint_identity(self._by_id, self._leaf_id or vim.NIL)
+  local identity, err = tree.indexed_checkpoint_identity(self._journal.by_id, self._journal.leaf_id or vim.NIL)
   if err then
     return nil, storage_error("Failed to read checkpoint identity", err)
   end
@@ -376,33 +361,24 @@ end
 
 ---@return Neoagent.JournalEntry[]
 function Store:entries()
-  return util.copy(self._entries)
+  return util.copy(self._journal.entries)
 end
 
 ---@param id string
 ---@return Neoagent.JournalEntry?
 function Store:entry(id)
-  return util.copy(self._by_id[id])
+  return util.copy(self._journal.by_id[id])
 end
 
 ---@return string?
 function Store:leaf_id()
-  return self._leaf_id
+  return self._journal.leaf_id
 end
 
 ---@param ... string|nil
 ---@return Neoagent.JournalEntry[]?, Neoagent.Error?
 function Store:path(...)
-  local requested
-  if select("#", ...) > 0 then
-    requested = select(1, ...)
-  else
-    requested = self._leaf_id
-  end
-  if requested == nil then
-    requested = vim.NIL
-  end
-  local path, err = tree.indexed_path(self._by_id, requested)
+  local path, err = tree.journal_path(self._journal, ...)
   if not path then
     return nil, storage_error("Failed to build session path", err)
   end
@@ -414,7 +390,7 @@ end
 ---@return Neoagent.JournalEntry[]?, Neoagent.Error?, Neoagent.TranscriptHistory?
 function Store:transcript_entries(segment_id, direction)
   local entries, err, history =
-    tree.indexed_transcript_entries(self._by_id, self._leaf_id or vim.NIL, segment_id, direction)
+    tree.indexed_transcript_entries(self._journal.by_id, self._journal.leaf_id or vim.NIL, segment_id, direction)
   if not entries then
     return nil, storage_error("Failed to build session transcript", err)
   end
@@ -427,7 +403,7 @@ function Store:info()
   local message_count = 0
   local modified_at
   local unknown_activity = false
-  for _, entry in ipairs(self._entries) do
+  for _, entry in ipairs(self._journal.entries) do
     if entry.type == "message" then
       message_count = message_count + 1
       local message = entry.message
@@ -524,14 +500,7 @@ end
 ---@return_overload Neoagent.JournalEntry, string
 ---@return_overload nil, Neoagent.Error
 local function prepare_entry(self, entry_type, values)
-  local entry, validation_err = tree.prepare_entry({
-    type = entry_type,
-    id = random_id(8),
-    parent_id = self._leaf_id or vim.NIL,
-    created_at = util.now_ms(),
-    payload = values or {},
-    by_id = self._by_id,
-  })
+  local entry, validation_err = tree.next_entry(self._journal, entry_type, values)
   if not entry then
     return nil, storage_error("Invalid " .. entry_type, validation_err)
   end
@@ -884,7 +853,7 @@ function Store:set_leaf(id)
   if self._unusable then
     return nil, util.copy(self._unusable)
   end
-  if id ~= nil and not self._by_id[id] then
+  if id ~= nil and not self._journal.by_id[id] then
     return nil, storage_error("Failed to move session leaf", "entry not found: " .. tostring(id))
   end
   return self:_append("leaf", { target_id = id or vim.NIL }, self._persisted)
@@ -903,7 +872,7 @@ function M.new(opts)
     "index_attributes must be an object"
   )
   local cwd = fs.canonical(opts.cwd)
-  local id = random_id(12)
+  local id = tree.random_id(12)
   local now = util.now_ms()
   local created_at = now
   local filename = id .. ".jsonl"
@@ -917,10 +886,8 @@ function M.new(opts)
     _index_path = workspace_index_path(workspace),
     _persisted = false,
     _projection = assert(projections.new()),
-    _entries = {},
-    _by_id = {},
+    _journal = tree.journal(),
     _pending = {},
-    _leaf_id = nil,
     _state = { model = nil, thinking_level = nil },
     _file_identity = nil,
     _parent_session = opts.parent_session,
@@ -1060,10 +1027,8 @@ local function decode_session_file(path, file, workspace)
     _index_path = workspace_index_path(workspace),
     _persisted = true,
     _projection = assert(projections.new()),
-    _entries = journal.entries,
-    _by_id = journal.by_id,
+    _journal = tree.journal(journal),
     _pending = {},
-    _leaf_id = journal.leaf_id,
     _state = {},
     _file_identity = nil,
     _parent_session = header.parent_session ~= vim.NIL and header.parent_session or nil,
@@ -1223,9 +1188,7 @@ function M.derive(snapshot, opts)
   end
   store._file_identity = util.copy(identity)
   store._persisted = true
-  store._entries = entries
-  store._by_id = validated.by_id
-  store._leaf_id = validated.leaf_id
+  store._journal = tree.journal(validated)
   local rebuilt, rebuild_err = rebuild(store)
   if not rebuilt then
     return nil, storage_error("Failed to open derived session", rebuild_err)

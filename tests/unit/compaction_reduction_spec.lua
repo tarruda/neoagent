@@ -3,7 +3,6 @@ local assert = require("luassert")
 local plan_compaction = require("tests.helpers.compaction")
 local async = require("neoagent.async")
 local Session = require("neoagent.session")
-local compaction = require("neoagent.compaction")
 local fake_model = require("tests.helpers.fake_model")
 
 ---@generic T, E

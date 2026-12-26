@@ -1,7 +1,6 @@
 local digest = require("neoagent.files.digest")
 local files = require("neoagent.files")
 local limits = require("neoagent.rpc.tool_limits")
-local util = require("neoagent.util")
 local validation = require("neoagent.validation")
 
 local M = {}

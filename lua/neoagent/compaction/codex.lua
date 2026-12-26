@@ -1,8 +1,9 @@
-local request_preparation = require("neoagent.api.request_preparation")
 local async = require("neoagent.async")
 local checkpoint = require("neoagent.compaction.checkpoint")
 local compaction = require("neoagent.compaction")
 local reduction = require("neoagent.compaction.reduction")
+local request_estimate = require("neoagent.api.request_estimate")
+local request_preparation = require("neoagent.api.request_preparation")
 local tree = require("neoagent.session_tree")
 local util = require("neoagent.util")
 
@@ -71,11 +72,10 @@ end
 ---@param fraction? number
 ---@return Neoagent.RequestMessage[]?, Neoagent.Error?
 local function bounded_request(model, request, fraction)
-  local estimate = require("neoagent.api.request_estimate")
   local call = request_preparation.copy(request)
   local target = model.context_window or math.huge
   if fraction then
-    local tokens = estimate.request(model, call, "compact") + 32
+    local tokens = request_estimate.request(model, call, "compact") + 32
     target = math.min(math.floor(target * fraction), 32 + math.floor(math.max(0, tokens - 32) * fraction))
   end
   return reduction.request(model, call, target, true, "compact")
@@ -111,7 +111,7 @@ local function run(options)
     end
     local result
     for attempt = 0, 2 do
-      require("neoagent.api.request_estimate").request(model, model_options, "compact")
+      request_estimate.request(model, model_options, "compact")
       result = model:compact(model_options):await()
       if result.ok then
         break

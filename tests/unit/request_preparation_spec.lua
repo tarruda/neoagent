@@ -1,5 +1,6 @@
 local it = require("tests.helpers.async_test")
 local assert = require("luassert")
+local estimate = require("neoagent.api.request_estimate")
 
 ---@generic T, E
 ---@param run Neoagent.Run<T, E>
@@ -14,7 +15,6 @@ end
 describe("neoagent.request_preparation", function()
   it("retains budget ownership across copied requests and requires estimation for a different Model", function()
     local preparation = require("neoagent.api.request_preparation")
-    local estimate = require("neoagent.api.request_estimate")
     local model = require("tests.helpers.fake_model").new({})
     local other = require("tests.helpers.fake_model").new({})
     local estimates = 0
@@ -179,7 +179,7 @@ describe("neoagent.request_preparation", function()
       prepare_request_messages = function(messages, options)
         local call = assert(options)
         call.messages = messages
-        require("neoagent.api.request_estimate").request(model, call)
+        estimate.request(model, call)
         return messages
       end,
     })
@@ -190,6 +190,31 @@ describe("neoagent.request_preparation", function()
     assert.are.equal(1, shaped)
     local body = vim.json.decode((assert(assert(transport.requests[1]).body)))
     assert.are.equal(1, body.metadata.preparation)
+  end)
+
+  it("rejects a changed projection after budgeting a custom model without a request plan", function()
+    local fake_model = require("tests.helpers.fake_model")
+    local model = fake_model.new({
+      { result = fake_model.assistant({ { type = "text", text = "unexpected" } }) },
+    })
+    model.context_window = 500
+    local run = require("neoagent.agent_loop").run({
+      model = model,
+      messages = { { role = "user", content = "Short" } },
+      tools = {},
+      commit_message = function() return true end,
+      prepare_request_messages = function(messages, options)
+        local tokens = estimate.request(model, options)
+        assert.is_true(tokens < 500)
+        return messages
+      end,
+      prepare_request = function()
+        return { messages = { { role = "user", content = string.rep("x", 8000) } } }
+      end,
+    })
+    local result = finish(run)
+    assert.are.equal(0, #model.requests)
+    assert.are.equal("stale_request_preparation", assert(result.error).code)
   end)
 
   it("rejects an unbudgeted replacement returned by the gate", function()
@@ -223,7 +248,7 @@ describe("neoagent.request_preparation", function()
         error("Unexpected Tool")
       end,
       prepare_request_messages = function(_, options)
-        require("neoagent.api.request_estimate").request(model, options)
+        estimate.request(model, options)
         return { { role = "user", content = "Replacement checkpoint" } }
       end,
     })
@@ -269,7 +294,7 @@ describe("neoagent.request_preparation", function()
         error("Unexpected Tool")
       end,
       prepare_request_messages = function(messages, options)
-        require("neoagent.api.request_estimate").request(model, options)
+        estimate.request(model, options)
         assert.is_true(manager:logout("key"):await().ok)
         return messages
       end,

@@ -59,10 +59,8 @@ describe("neoagent Applet Presenter", function()
         return require("neoagent.ui.applet_view").new(opts)
       end
     end
-    local window = NeoagentApplet._from_agents({
-      agents = { agent },
-      ui = agent:config().ui,
-      _view = view_factory,
+    local window = NeoagentApplet.new({
+      agents = { { agent = agent, ui = agent:config().ui, view = view_factory } },
     })
     windows[#windows + 1] = window
     return agent:presenter(), window
@@ -575,10 +573,12 @@ describe("neoagent Applet Presenter", function()
       apply = function() end,
       finish = function() end,
     }
-    local window = NeoagentApplet._from_agents({
-      agents = { agent },
-      ui = agent:config().ui,
-      _view = function() return view --[[@as Neoagent.View]] end,
+    local window = NeoagentApplet.new({
+      agents = { {
+        agent = agent,
+        ui = agent:config().ui,
+        view = function() return view --[[@as Neoagent.View]] end,
+      } },
     })
     windows[#windows + 1] = window
     assert(window:open())

@@ -119,27 +119,6 @@ local function is_model_info(value)
 end
 
 ---@async
----@param milliseconds number
-local function sleep(milliseconds)
-  return async.await(function(done)
-    local timer = assert(vim.uv.new_timer())
-    timer:start(math.max(1, math.floor(milliseconds)), 0, function()
-      timer:stop()
-      if not timer:is_closing() then
-        timer:close()
-      end
-      done.resolve(true)
-    end)
-    return function()
-      timer:stop()
-      if not timer:is_closing() then
-        timer:close()
-      end
-    end
-  end)
-end
-
----@async
 ---@generic T
 ---@param run Neoagent.Run<Neoagent.LlamaValueSuccess<T>|Neoagent.AsyncFailure, nil>
 ---@return Neoagent.LlamaValueSuccess<T>
@@ -263,7 +242,7 @@ end
 ---@field transport Neoagent.HttpClient
 ---@field wait_timeout_ms number
 ---@field download_timeout_ms number
----@field poll_interval_ms number
+---@field poll_interval_ms integer
 local Client = {}
 Client.__index = Client
 
@@ -370,7 +349,7 @@ function Client:unload_and_wait(model)
           return { ok = true, value = true }
         end
         check_deadline(expires, "unload", model)
-        sleep(self.poll_interval_ms)
+        async.sleep(self.poll_interval_ms)
       end
     end,
     { error_kind = "provider" }
@@ -490,7 +469,7 @@ function Client:load_and_wait(model, on_progress)
             error(util.error("provider", "Model exited with code " .. tostring(exit_code)), 0)
           end
           check_deadline(expires, "load", model)
-          sleep(self.poll_interval_ms)
+          async.sleep(self.poll_interval_ms)
         end
       end)
       watcher:cancel()
@@ -572,7 +551,7 @@ function Client:download_and_wait(model, on_progress)
             }
           end
           check_deadline(expires, "download", model)
-          sleep(self.poll_interval_ms)
+          async.sleep(self.poll_interval_ms)
         end
       end)
       watcher:cancel()
@@ -608,7 +587,7 @@ function M.new(opts)
     transport = http_client.new(opts.transport),
     wait_timeout_ms = wait_timeout_ms,
     download_timeout_ms = download_timeout_ms,
-    poll_interval_ms = poll_interval_ms,
+    poll_interval_ms = math.max(1, math.floor(poll_interval_ms)),
   }, Client)
 end
 

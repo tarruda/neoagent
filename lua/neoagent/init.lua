@@ -37,12 +37,6 @@ function M.new(opts, runtime)
   return require("neoagent.profiles").new(opts, runtime)
 end
 
----@param opts Neoagent.AppletFromAgentsOptions
----@return Neoagent.NeoagentApplet
-function M._new_applet(opts)
-  return applet_type()._from_agents(opts)
-end
-
 ---@return Neoagent.NeoagentApplet
 function M.applet()
   if not default_applet or default_applet:is_destroyed() then
@@ -86,26 +80,6 @@ end
 function M._setup(opts, runtime)
   assert(runtime == nil or type(runtime) == "table", "setup runtime must be an object")
   return setup(opts, runtime)
-end
-
----@param agent Neoagent.Agent
----@return Neoagent.Agent?
-function M._set_default(agent)
-  assert(type(agent) == "table" and agent._neoagent_agent, "default must be a Neoagent Agent")
-  local previous
-  if default_applet and not default_applet:is_destroyed() then
-    previous = default_applet:default_agent()
-  end
-  local replacement = applet_type()._from_agents({
-    agents = { agent },
-  })
-  if default_applet then
-    default_applet:destroy()
-  end
-  default_applet = replacement
-  local configured = agent:config()
-  config._set({ config = configured, overrides = config.agent_options(configured) })
-  return previous
 end
 
 ---@param applet Neoagent.NeoagentApplet

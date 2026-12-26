@@ -1657,17 +1657,6 @@ function ProviderShell:logout(provider_id)
   return self:run(LOGOUT)
 end
 
----@return boolean
-function ProviderShell:cancel_login()
-  return self:cancel()
-end
-
----@return boolean
-function ProviderShell:is_authenticating()
-  return (self.action ~= nil and (self.action.kind == "login" or self.action.kind == "logout"))
-    or self.authentication:is_active()
-end
-
 ---@return Neoagent.Presenter
 function ProviderShell:presenter()
   return self.presenter_value

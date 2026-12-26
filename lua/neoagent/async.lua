@@ -683,7 +683,11 @@ function M.notification()
           end
         end
         if timeout_ms then
-          timer = assert(vim.uv.new_timer())
+          local created, create_err = vim.uv.new_timer()
+          if not created then
+            error(util.error("async", create_err or "Failed to allocate timer"), 0)
+          end
+          timer = created
           vim.uv.update_time()
           local ok, started, err = pcall(timer.start, timer, timeout_ms, 0, function()
             cleanup()
@@ -691,7 +695,7 @@ function M.notification()
           end)
           if not ok or not started then
             cleanup()
-            error(ok and err or started, 0)
+            error(util.normalize_error(ok and err or started, "async"), 0)
           end
         end
         waiters[waiter] = cleanup
@@ -711,24 +715,7 @@ end
 -- current scheduled-callback drain. Cancellation owns the pending timer.
 ---@async
 function M.yield()
-  M.await(function(done)
-    local timer = assert(vim.uv.new_timer())
-    local function close()
-      if not timer:is_closing() then
-        timer:stop()
-        timer:close()
-      end
-    end
-    timer:start(
-      0,
-      0,
-      vim.schedule_wrap(function()
-        close()
-        done.resolve(true)
-      end)
-    )
-    return close
-  end)
+  M.sleep(0)
 end
 
 return M

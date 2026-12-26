@@ -3,7 +3,6 @@ local common = require("neoagent.tools.common")
 local images = require("neoagent.tools.common.images")
 local limits = require("neoagent.tools.limits")
 local truncate = require("neoagent.tools.truncate")
-local util = require("neoagent.util")
 
 ---@class Neoagent.ReadFileOptions
 ---@field max_image_input_bytes? integer

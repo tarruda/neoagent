@@ -187,6 +187,18 @@ describe("neoagent commands", function()
     }, calls)
   end)
 
+  it("reports only the cycle failure when a model does not support thinking", function()
+    setup({ providers = { fake = { api = "fake", models = { test = {} } } } })
+    local level = neoagent.get_thinking_level()
+    local messages, notify = {}, vim.notify
+    vim.notify = function(message) messages[#messages + 1] = message end
+    local ok, err = pcall(function() vim.cmd("NeoagentThinking") end)
+    vim.notify = notify
+    assert.is_true(ok, tostring(err))
+    assert.are.same({ "neoagent: current model does not support thinking" }, messages)
+    assert.are.equal(level, neoagent.get_thinking_level())
+  end)
+
   it("stages Agent configuration through commands without eager creation", function()
     local applet = setup()
     assert.are.same({}, applet:agents())
@@ -216,6 +228,8 @@ describe("neoagent commands", function()
     vim.cmd("NeoagentThinking high")
     assert.is_nil(neoagent.get_model())
     assert.are.equal("high", neoagent.get_thinking_level())
+    vim.cmd("NeoagentThinking")
+    assert.are.equal("off", neoagent.get_thinking_level())
     assert.are.equal("fake/test", assert(applet:view()).context.model)
     assert.are.same({}, applet:agents())
 

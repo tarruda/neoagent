@@ -1,6 +1,26 @@
 local semantic = require("neoagent.context_estimate")
+local util = require("neoagent.util")
 
 local M = {}
+
+---@class Neoagent.RequestBudget
+---@field owner Neoagent.Model Borrowed Model whose request was budgeted.
+---@field options table
+---@field operation "compact"|false
+
+-- Budgeting and request reuse compare the same inputs, excluding callbacks
+-- and the lifetime of the operation.
+---@param call Neoagent.RequestOptions
+---@return table
+function M.inputs(call)
+  local result = {}
+  for key, value in pairs(call) do
+    if key ~= "_preparation" and key ~= "_turn" and key ~= "on_event" and key ~= "on_done" then
+      result[key] = value
+    end
+  end
+  return util.copy(result)
+end
 
 ---@param messages Neoagent.RequestMessage[]
 ---@return integer
@@ -55,7 +75,15 @@ function M.request(model, options, operation)
   else
     tokens = M.messages(options.messages) + M.overhead(options.system_prompt, options.tools)
   end
-  require("neoagent.api.request_preparation").record_budget(model, options, operation)
+  -- Custom models need not produce a request plan. Bind the estimate to
+  -- the caller's inputs even when the count came from the fallback.
+  if options._preparation then
+    options._preparation.budget = {
+      owner = model,
+      options = M.inputs(options),
+      operation = operation or false,
+    }
+  end
   return tokens
 end
 

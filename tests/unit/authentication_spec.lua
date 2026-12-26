@@ -245,8 +245,6 @@ describe("neoagent Authentication coordinator", function()
     assert.is_nil((value:login("missing")))
     assert.matches("unknown login method", notifications[2][1])
     assert.are.equal(vim.log.levels.ERROR, notifications[2][2])
-    assert.has_error(function() value:set_activity_callback(true --[[@as fun(active: boolean)]]) end)
-    assert.is_function(value:set_activity_callback(function() end))
 
     value:destroy()
     value:destroy()

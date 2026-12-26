@@ -1,4 +1,5 @@
 local async = require("neoagent.async")
+local request_estimate = require("neoagent.api.request_estimate")
 local request_preparation = require("neoagent.api.request_preparation")
 local util = require("neoagent.util")
 
@@ -60,8 +61,7 @@ end
 ---@return Neoagent.RequestMessage[]?, Neoagent.Error?
 function M.request(model, call, target, users, operation)
   call = request_preparation.copy(call)
-  local estimate = require("neoagent.api.request_estimate")
-  local tokens = estimate.request(model, call, operation) + 32
+  local tokens = request_estimate.request(model, call, operation) + 32
   local indices = {}
   for index = #call.messages, 1, -1 do
     if assert(call.messages[index]).role == "toolResult" then
@@ -87,7 +87,7 @@ function M.request(model, call, target, users, operation)
       -- Evaluate the smallest valid excerpt first. Even when it cannot meet
       -- the target alone, its reduction can combine with later messages.
       call.messages[index] = candidate(message, 0, total)
-      local minimum = estimate.request(model, call, operation) + 32
+      local minimum = request_estimate.request(model, call, operation) + 32
       if minimum < tokens then
         local selected = call.messages[index]
         local selected_tokens = minimum
@@ -97,7 +97,7 @@ function M.request(model, call, target, users, operation)
             async.yield()
             local middle = math.floor((low + high) / 2)
             call.messages[index] = candidate(message, middle, total)
-            local current = estimate.request(model, call, operation) + 32
+            local current = request_estimate.request(model, call, operation) + 32
             if current <= target then
               selected, selected_tokens = call.messages[index], current
               low = middle + 1

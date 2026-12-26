@@ -1,9 +1,7 @@
 # Neoagent architecture
 
-Neoagent has a reusable Model API and Agent Loop. Agents compose them with
-Sessions, Tools, Workspace policy, persistence, and presentation. Configuration
-and API usage belong in [neoagent.txt](doc/neoagent.txt); the independent UI
-package is documented in [applet.txt](doc/applet.txt).
+See [Neoagent help](doc/neoagent.txt) for configuration and APIs and
+[Applet help](doc/applet.txt) for the independent UI package.
 
 ```text
 Composition
@@ -37,59 +35,43 @@ cancels; completing a coroutine does not end native ownership.
 
 ## Agents and composition
 
-An Agent binds one Profile, Workspace, and Session. It owns Tools, Model and
-thinking selection, steering, dialogs, retained processes, transient transcript
-segment selection, and one activity at a time. Closing its UI preserves the
-Agent; stopping an activity preserves committed retained processes. Destroying
-the Agent disposes its resources. Headless Agents do not load UI modules.
+Composition resolves a Profile's model constraints, prompt, tools, compaction
+and presentation defaults against caller overrides and workspace preferences.
+It owns provider runtimes, storage, trust and execution policy. Profiles
+receive copied facts. Trust governs project instructions and skills; the
+executor controls tool authority.
 
-A Profile supplies eligible Model APIs, prompt/context composition, Tools,
-compaction, and execution and presentation defaults. Shared composition resolves
-these with caller overrides and Workspace preferences before constructing an
-Agent. It owns provider runtimes, storage, trust, and execution policy; Profiles
-receive copied facts rather than live resources. The Agent takes ownership of
-its completed Session and Toolset. Renderers remain lazy for headless use.
+`setup()` adds a command-facing Applet that owns drafts, Agent selection, live
+session claims and the Provider Shell. Each draft owns one accepted composition
+and borrows shared configuration read-only. The Agent Applet must successfully
+present a candidate before the draft accepts it. Rejected or stale changes
+preserve selection and input. Submission, derivation and preference writes
+use the accepted storage destination and selection scope.
 
-`neoagent.new()` creates an independent Agent. `neoagent.setup()` adds the
-command-facing Applet, which owns drafts, Agent selection, live Session claims,
-shared provider runtimes, and the Provider Shell. Provider policy selects an
-unbound draft's Profile; explicit choices and bound Sessions retain theirs.
+An Agent owns a fixed Profile, workspace, Session and replaceable toolset.
+Headless Agents use host effects and presentation helpers but defer the
+view and renderer. Closing a view leaves the Agent alive.
 
-A draft retains explicit overrides, scoped Workspace preferences, and one
-accepted composition. The Applet accepts selection and configuration changes
-transactionally; the Agent Applet owns presentation recovery. Rejected or stale
-changes preserve accepted state and input. First submission and Session
-derivation use the accepted composition's storage destination and dependencies.
-Preference writes belong to that destination and selection scope.
-
-Agents publish copied, revisioned semantic state. Session acceptance determines
-when a submission is durable; presentation observes that decision. Workspace
-trust governs project instructions and skills. Tool authority is a separate
-executor policy.
+The run lifecycle reserves the Agent before invoking callbacks. Further
+submissions become steering. Session acceptance commits a claimed prompt;
+failure or cancellation before acceptance restores the claim. Finalization
+reconciles committed effects with missed events before releasing provider
+use. Presentation observes copied, revisioned state and cannot undo a commit.
 
 ## Provider runtimes
 
-A runtime composes API connections, Authentication, a ModelCatalog, an optional
-Provider Service, and transport. The top-level or direct Agent composition owns
-runtime sharing. Shared operations receive provider state; copied Agent,
-Workspace, and Session identity enters only at request shaping.
+Provider runtimes can serve several Agents. Agent, workspace and session
+identity enter only at request shaping. ModelCatalog owns inventory and
+validation, Authentication owns credentials and model wrapping, and provider
+services own management operations. The Provider Shell owns panel refresh.
 
-ModelCatalog owns selectable inventory. Authentication owns credentials and
-login, refresh, expiry, logout, and Model wrapping. Services own provider
-management. Their leases coordinate concurrent use and exclusive mutations,
-including credential changes. Resolved Model operations hold Service use
-before entering Authentication; request-scoped file preparation owns
-independent use.
+Service leases coordinate concurrent use and exclusive mutations, including
+credential changes. Models acquire use before authentication. Remote file
+preparation holds independent use; the workspace caches references while
+sessions retain the bytes.
 
-The Provider Shell owns automatic refresh for the open provider panel and
-cancels it on selection change or close. Shared runtimes own catalog
-validation. Runtime diagnostics carry their provider identity so the Shell
-can show them on the corresponding panel.
-
-Sessions retain image bytes. Provider runtimes prepare remote files, and a
-Workspace cache retains remote references separately from conversation state.
-Credentials stay out of provider state and diagnostics; request and response
-bodies stay out of diagnostics. Credential storage is private and atomic.
+Credential storage is private and atomic. Provider state excludes credentials;
+diagnostics identify the provider and exclude credentials and HTTP bodies.
 
 ## Sessions and persistence
 
@@ -111,33 +93,22 @@ Session path and current Agent selection.
 
 ## Request preparation and compaction
 
-Every Model request is prepared from committed messages. Models budget the
-complete shaped request, including authentication, Tool schemas, attachments,
-and reserved output. A change to request content invalidates that preparation.
-Only the final validated preparation authorizes inference and request accounting.
+Chat and the Loop prepare one candidate from committed history. The Agent
+discovers trusted resources per turn; its Profile supplies ephemeral context
+shared by estimation, inference and compaction. That projection never enters
+the journal or the Loop's working history. Models estimate the shaped request.
+Preparation records the budget and rejects changed content. Only the final
+candidate after steering is acknowledged.
 
-The Agent discovers trusted resources once per turn. Its Profile composes
-instructions and ephemeral request context from copied facts. Estimation,
-inference, and compaction share that context; request-only messages never
-enter the Session journal or accumulate in the Loop's history.
+Adapters tie transient protocol state to the turn's Run across tool calls,
+retries, continuations and automatic compaction. Completion or cancellation
+releases it. Routing tokens stay out of messages, request identity and storage.
 
-Request owners lend their current Run as the turn lifetime across Tool calls,
-retries, continuations, and automatic compaction. Adapters own transient
-protocol state associated with that lifetime and release it on completion or
-cancellation. Provider routing tokens stay out of semantic messages, copied
-request identity, and Session storage.
-
-Profiles may supply compaction; otherwise composition selects the configured
-local strategy. Components propose checkpoints; the Session validates their
-context projection, the Model checks its budget, and the Agent publishes against
-the unchanged source state. Failed preparation leaves committed messages intact
-and prevents inference. Compaction and recovery remain bounded and cancellable.
-
-Local checkpoints contain summaries and retained history. Native checkpoints
-contain encrypted context tied to the original API, provider, and Model; local
-compaction cannot replace them. Both preserve the conversation journal. Request
-reductions operate on copies, while executable Tools remain with the Agent and
-Loop.
+Compaction components propose checkpoints. The Session validates the
+projection, the model checks its budget and the Agent publishes against
+unchanged source state. Reductions operate on copies. Native checkpoints
+require their original model identity. Failed preparation blocks inference
+and preserves committed history. Recovery is bounded and cancellable.
 
 ## Tools and sandbox placement
 
@@ -165,12 +136,9 @@ Explicitly granted parent Tools remain available. Bootstrap dependencies cannot
 override filesystem denials. Parent supervision enforces deadlines even when a
 worker is unresponsive.
 
-Composition selects the web search backend and grants the bundled Tool one
-search per validated call. The Loop bounds that grant to the invocation.
-For Codex and OpenAI, the adapter identifies the inference request behind
-the call so composition can verify the account and billing scope. Search
-borrows the provider runtime in the parent; Tools and workers receive no
-credentials.
+Composition grants one search per validated invocation. The Loop bounds its
+lifetime. Adapters identify the inference route for account and billing
+checks. Credentials stay in the parent provider runtime.
 
 RPC owns framing, ordering, bounded delivery, and request cancellation. Tool and
 process domains define their own execution lifetimes. A `WorkerLease` owns

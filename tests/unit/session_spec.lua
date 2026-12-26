@@ -77,7 +77,7 @@ describe("neoagent.session", function()
     local invalid, err = session:transcript_entries(checkpoint.id)
     assert.is_nil(invalid)
     assert.matches("not found on active branch", tostring(assert(err).detail))
-    session._leaf_id = "missing"
+    session._journal.leaf_id = "missing"
     invalid, err = session:transcript_entries()
     assert.is_nil(invalid)
     assert.matches("entry not found", tostring(assert(err).detail))
@@ -113,7 +113,7 @@ describe("neoagent.session", function()
   it("propagates unavailable journal paths without inventing context or checkpoints", function()
     local session = assert(Session.new())
     assert(session:append({ role = "user", content = "History" }))
-    session._leaf_id = "unavailable"
+    session._journal.leaf_id = "unavailable"
     local messages, err = session:context_messages()
     assert.is_nil(messages)
     assert.matches("entry not found: unavailable", tostring(assert(err).detail), 1, true)
@@ -449,10 +449,10 @@ describe("neoagent.session", function()
       created_at = 1767225600000,
       message = { role = "user", content = "valid" },
     }
-    local indexed_path = tree.indexed_path
-    tree.indexed_path = function() return nil, "path dependency failed" end
+    local journal_path = tree.journal_path
+    tree.journal_path = function() return nil, "path dependency failed" end
     local session, err = Session.new({ entries = { entry } })
-    tree.indexed_path = indexed_path
+    tree.journal_path = journal_path
     assert.is_nil(session)
     assert.matches("path dependency failed", tostring(assert(err).detail))
 
@@ -477,14 +477,14 @@ describe("neoagent.session", function()
     local tree = require("neoagent.session_tree")
     local session = assert(Session.new())
     assert(session:append({ role = "user", content = "one" }))
-    local indexed_path = tree.indexed_path
+    local journal_path = tree.journal_path
     local indexed_context = tree.indexed_context_messages
-    tree.indexed_path = function() return nil, "path dependency failed" end
+    tree.journal_path = function() return nil, "path dependency failed" end
     tree.indexed_context_messages = function() return nil, "path dependency failed" end
     local path, path_err = session:path()
     local context, context_err = session:context_messages()
     local state, state_err = session:state()
-    tree.indexed_path = indexed_path
+    tree.journal_path = journal_path
     tree.indexed_context_messages = indexed_context
     assert.is_nil(path)
     assert.matches("path dependency failed", tostring(assert(path_err).detail))

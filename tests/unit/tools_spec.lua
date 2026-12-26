@@ -546,6 +546,7 @@ describe("neoagent bundled tools", function()
     assert.are.equal("found.lua", assert(found.content[1]).text)
     assert.are.equal("mkdirp", operations[2][1])
     local expected_shell = vim.fn.split(vim.o.shell)
+    expected_shell[1] = vim.fn.exepath((assert(expected_shell[1])))
     vim.list_extend(expected_shell, vim.fn.split(vim.o.shellcmdflag))
     expected_shell[#expected_shell + 1] = "ignored"
     assert.are.same(expected_shell, commands[1].command)
@@ -553,13 +554,13 @@ describe("neoagent bundled tools", function()
     assert.are.equal("fd", commands[3].command[1])
   end)
 
-  it("passes each shell command flag as a separate process argument",
-    function()
+  for _, executable in ipairs({ "sh", vim.fn.exepath("sh") }) do
+    it("resolves " .. executable .. " and passes each command flag as a separate argument", function()
       local root, workspace = fixture()
       roots[#roots + 1] = root
       local command
-      local original = vim.o.shellcmdflag
-      vim.o.shellcmdflag = "/s /c"
+      local original, flags = vim.o.shell, vim.o.shellcmdflag
+      vim.o.shell, vim.o.shellcmdflag = executable, "/s /c"
       local ok, value = pcall(execute,
         require("neoagent.tools.shell").new(), {
           command = "echo ok",
@@ -571,12 +572,13 @@ describe("neoagent bundled tools", function()
             return process_result({ code = 0, signal = 0 })
           end,
         }))
-      vim.o.shellcmdflag = original
+      vim.o.shell, vim.o.shellcmdflag = original, flags
       assert.is_true(ok, tostring(value))
       assert.are.same({
-        vim.o.shell, "/s", "/c", "echo ok",
+        vim.fn.exepath("sh"), "/s", "/c", "echo ok",
       }, command)
     end)
+  end
 
   it("streams every ImageMagick invocation through stdin and stdout", function()
     local root, workspace = fixture()
@@ -651,18 +653,18 @@ describe("neoagent bundled tools", function()
     vim.env.MYVIMRC = original
     local text = assert(result.content[1]).text
     assert.matches("# Neoagent API map", (assert(text)))
-    assert.matches("Independent Agent", (assert(text)))
-    assert.is_truthy((assert(text):find("local review = neoagent.new({", 1, true)))
-    assert.is_truthy((assert(text):find(
-      "constructor input is an ordinary options table", 1, true)))
-    assert.is_nil((assert(text):find(
-      'neoagent.new(require("neoagent.config").get()', 1, true)))
-    assert.matches("Tools and execution", (assert(text)))
-    assert.matches("Runtime policies and UI", (assert(text)))
+    assert.matches("neoagent%-agent%-api", (assert(text)))
+    assert.matches("Agent options use decorate_tool", (assert(text)))
+    assert.matches("chat%.run and chat%.continue accept execute_tool", (assert(text)))
+    assert.matches("neoagent%-sandbox", (assert(text)))
     assert.matches("architecture.md", (assert(text)))
     assert.is_truthy((assert(text):find("Active Neovim configuration: " .. init, 1, true)))
     local root = assert(text):match("Plugin root: ([^\n]+)")
     assert.is_truthy(root and vim.uv.fs_stat(root .. "/lua/neoagent/agent.lua"))
+    local help = table.concat(vim.fn.readfile(assert(root) .. "/doc/neoagent.txt"), "\n")
+    for tag in assert(text):gmatch("[ ,](neoagent%-[%a%-]+)") do
+      assert.is_truthy(help:find("*" .. tag .. "*", 1, true), tag)
+    end
 
     vim.env.MYVIMRC = nil
     text = assert(execute(tool, {}, nil).content[1]).text

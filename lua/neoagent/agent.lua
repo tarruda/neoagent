@@ -1,9 +1,6 @@
 ---@class Neoagent.AgentState: Neoagent.SessionLifecycleState
 ---@field request_selection Neoagent.RequestSelection
----@field next_submission_id integer
----@field run_id integer
 ---@field destroyed boolean
----@field destroy_runtimes? fun()
 ---@field workspace Neoagent.Workspace
 ---@field session_id table
 ---@field toolset Neoagent.AgentToolset
@@ -201,7 +198,7 @@ local function copy_toolset(value)
   assert(type(value) == "table" and not util.is_list(value), "toolset must be an object")
   assert(type(value.tools) == "table" and util.is_list(value.tools), "toolset.tools must be a list")
   assert(value.execute_tool == nil or type(value.execute_tool) == "function", "toolset.execute_tool must be a function")
-  agent_loop.validate_toolset(value.tools, value.execute_tool)
+  local validated = agent_loop.validate_toolset(value.tools, value.execute_tool)
   assert(value.system_prompt == nil or type(value.system_prompt) == "string", "toolset.system_prompt must be a string")
   assert(
     value.execution_policy == nil or type(value.execution_policy) == "function",
@@ -219,7 +216,7 @@ local function copy_toolset(value)
     "toolset.sandbox must provide execution controls"
   )
   return {
-    tools = util.copy(value.tools),
+    tools = validated.tools,
     execute_tool = value.execute_tool,
     system_prompt = value.system_prompt,
     execution_policy = value.execution_policy,
@@ -462,11 +459,9 @@ function M.from_config(options, runtime)
     provider_runtimes = runtimes,
     provider_binding = nil,
     presentation_runs = {},
-    destroy_runtimes = runtime.destroy_runtimes,
     pending_events = {},
     publication_revision = 0,
     steering = require("neoagent.agent.steering").new(),
-    next_submission_id = 0,
     last_result = nil,
     listeners = {},
     next_listener_id = 0,
@@ -474,7 +469,6 @@ function M.from_config(options, runtime)
     next_activity_listener_id = 0,
     attention = {},
     last_activity = nil,
-    run_id = 0,
     destroyed = false,
     process_sessions = require("neoagent.process_sessions").new(runtime.process_sessions, function(err)
       notify("Retained process cleanup failed: " .. util.safe_message(err.message), vim.log.levels.ERROR)
@@ -665,20 +659,22 @@ function M.from_config(options, runtime)
     return { state = "idle", attention = false }
   end
 
-  ---@return boolean
   local function publish_activity()
     local value = activity_snapshot()
     if state.last_activity and vim.deep_equal(state.last_activity, value) then
-      return false
+      return
     end
-    state.last_activity = util.copy(value)
+    state.last_activity = value
     for _, listener in pairs(state.activity_listeners) do
+      -- A listener can stop the Agent or start the next turn synchronously.
+      if state.destroyed or state.last_activity ~= value then
+        break
+      end
       local ok, err = pcall(listener, util.copy(value))
       if not ok then
-        notify("agent activity listener failed: " .. tostring(err), vim.log.levels.ERROR)
+        pcall(notify, "agent activity listener failed: " .. util.safe_message(err), vim.log.levels.ERROR)
       end
     end
-    return true
   end
 
   ---@param update Neoagent.AgentUpdate
@@ -702,7 +698,6 @@ function M.from_config(options, runtime)
         notify("agent listener failed: " .. tostring(err), vim.log.levels.ERROR)
       end
     end
-    publish_activity()
   end
 
   ---@return string
@@ -765,11 +760,6 @@ function M.from_config(options, runtime)
     for _, warning in ipairs(runtime.workspace_warnings or {}) do
       notify(warning, vim.log.levels.WARN)
     end
-  end
-
-  ---@return Neoagent.Session
-  local function ensure_session()
-    return state.session
   end
 
   ---@param session Neoagent.Session
@@ -954,9 +944,9 @@ function M.from_config(options, runtime)
   end
 
   ---@param value string
-  ---@param toolset Neoagent.AgentToolset
-  ---@return Neoagent.PreparedProfilePrompt
-  local function request_environment(value, toolset)
+  ---@return Neoagent.PreparedProfilePrompt, Neoagent.AgentToolset
+  local function request_environment(value)
+    local toolset = copy_toolset(state.toolset)
     local tools = toolset.tools
     require_workspace_trust()
     local options = configured()
@@ -1047,9 +1037,9 @@ function M.from_config(options, runtime)
         prepared.prepare_request == nil or type(prepared.prepare_request) == "function",
         "Profile returned an invalid request preparer"
       )
-      return prepared
+      return prepared, toolset
     end
-    return { system_prompt = prompt or "" }
+    return { system_prompt = prompt or "" }, toolset
   end
 
   ---@param path string
@@ -1167,7 +1157,11 @@ function M.from_config(options, runtime)
             end
           end
         end
-        update_context()
+        local refreshed, err = pcall(update_context)
+        if not refreshed then
+          local failure = util.normalize_error(err, "agent")
+          pcall(notify, "failed to refresh Agent context: " .. failure.message, vim.log.levels.ERROR)
+        end
       end)
     end
     keep(catalog:subscribe(changed))
@@ -1213,15 +1207,13 @@ function M.from_config(options, runtime)
     config = options,
     notify = notify,
     publish = publish,
+    publish_activity = publish_activity,
     publish_messages = publish_messages,
     update_context = update_context,
     sync_tools = sync_tools,
     follow_latest = follow_latest,
-    require_workspace_trust = require_workspace_trust,
-    ensure_session = ensure_session,
     ensure_model = ensure_model,
     commit_model_preference = commit_model_preference,
-    copy_toolset = copy_toolset,
     request_environment = request_environment,
     refresh_buffer = refresh_buffer,
     provider_event = provider_event,
@@ -1231,13 +1223,7 @@ function M.from_config(options, runtime)
     bind_tool_context = runtime.bind_tool_context,
     acquire_provider = function()
       local service = assert(model_service(), "selected Model has no Provider Service")
-      local lease, err = provider_service.acquire_use(service)
-      if not lease then
-        error(err, 0)
-      end
-      return function()
-        return lease:release()
-      end
+      return (assert(provider_service.acquire(service)))
     end,
   })
 
@@ -1298,9 +1284,10 @@ function M.from_config(options, runtime)
   end
 
   ---@param id integer
-  ---@return Neoagent.AgentRun?, Neoagent.Error?, integer?, "turn"?
-  function agent:resubmit_steering(id)
-    return runs.resubmit_steering(id)
+  ---@param text? string
+  ---@return Neoagent.AgentRun|true|nil, Neoagent.Error?, integer?, ("turn"|"steering")?
+  function agent:resubmit_steering(id, text)
+    return runs.resubmit_steering(id, text)
   end
 
   ---@param instructions string?
@@ -1736,27 +1723,25 @@ function M.from_config(options, runtime)
     return state.destroyed
   end
 
+  local destroy_runtimes = runtime.destroy_runtimes
   function agent:destroy()
     if state.destroyed then
       return
     end
     state.destroyed = true
+    runs.stop()
     state.process_sessions:close("Agent destroyed")
-    local activity = state.activity
-    if activity and activity.run then
-      activity.run:cancel()
-    end
     for _, run in pairs(state.presentation_runs) do
       run:cancel()
     end
     unbind_provider()
-    if not activity then
-      local destroy_runtimes = state.destroy_runtimes
-      state.destroy_runtimes = nil
-      if destroy_runtimes then
-        pcall(destroy_runtimes)
-      end
+    -- Teardown callbacks may have let the cancelled activity finish.
+    if state.activity then
+      state.activity.destroy_runtimes = destroy_runtimes
+    elseif destroy_runtimes then
+      pcall(destroy_runtimes)
     end
+    destroy_runtimes = nil
     state.presentation_runs = {}
     local applet = state.applet
     state.applet = nil
