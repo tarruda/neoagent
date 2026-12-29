@@ -98,6 +98,7 @@ describe("neoagent.chat", function()
     local session = assert(Session.new())
     local model = fake_model.new({ { result = fake_model.assistant({ { type = "text", text = "unused" } }) } })
     local acknowledged = false
+    local projected = false
     local result = wait(chat.send(session, "accepted prompt", {
       model = model,
       prepare_request_messages = function(messages)
@@ -106,12 +107,37 @@ describe("neoagent.chat", function()
           acknowledged = true
         end
       end,
+      prepare_request = function()
+        projected = true
+        return nil
+      end,
     }))
     assert.is_false(result.ok)
+    assert.is_false(projected)
     assert.is_false(acknowledged)
     assert.are.equal("cancelled", assert(result.error).kind)
     assert.are.equal(0, #model.requests)
     assert.are.equal("accepted prompt", assert(session:messages()[1]).content)
+  end)
+
+  it("skips acknowledgement and inference when the direct-send projection cancels the turn", function()
+    local session = assert(Session.new())
+    local model = fake_model.new({})
+    local acknowledged = false
+    local result = wait(chat.send(session, "Continue", {
+      model = model,
+      prepare_request_messages = function(messages)
+        return messages, nil, function() acknowledged = true end
+      end,
+      prepare_request = function()
+        assert(async.current()):cancel()
+        return nil
+      end,
+    }))
+    assert.are.equal("cancelled", assert(result.error).kind)
+    assert.is_false(acknowledged)
+    assert.are.equal(0, #model.requests)
+    assert.are.equal("Continue", assert(session:messages()[1]).content)
   end)
 
   it("acknowledges the validated direct-send request before inference", function()

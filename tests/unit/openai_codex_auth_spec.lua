@@ -277,15 +277,14 @@ describe("OpenAI Codex subscription authentication", function()
     assert.are.equal("cancelled", assert(result.error).kind)
 
     local original_new_timer = vim.uv.new_timer
-    local started, stopped, closed = false, false, false
+    ---@type uv.uv_timer_t?
+    local poll_timer
     local patched, patch_err = pcall(function()
       vim.uv.new_timer = function()
-        return {
-          start = function() started = true end,
-          stop = function() stopped = true end,
-          is_closing = function() return closed end,
-          close = function() closed = true end,
-        } --[[@as uv.uv_timer_t]]
+        -- vim.wait can also allocate a timer outside the login Run.
+        local timer = original_new_timer()
+        if async.current() then poll_timer = timer end
+        return timer
       end
       pending_http = fake_http({
         json(200, {
@@ -297,13 +296,17 @@ describe("OpenAI Codex subscription authentication", function()
         auth_base_url = "https://auth.test",
       })
       run = method.login(interaction({ "device_code" }, {}))
-      assert(vim.wait(1000, function() return started end))
+      local started = vim.wait(1000, function()
+        return poll_timer ~= nil and poll_timer:is_active() and not run:is_done()
+      end)
       run:cancel()
       result = wait(run)
+      assert.is_true(started)
       assert.is_false(result.ok)
       assert.are.equal("cancelled", assert(result.error).kind)
-      assert.is_true(stopped)
-      assert.is_true(closed)
+      local timer = assert(poll_timer)
+      assert.is_false(timer:is_active())
+      assert.is_true(timer:is_closing())
     end)
     vim.uv.new_timer = original_new_timer
     assert(patched, patch_err)

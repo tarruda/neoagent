@@ -74,9 +74,7 @@ local M = {}
 ---@field _header? Neoagent.SessionHeader
 ---@field _projection Neoagent.SessionProjectionState
 ---@field _store? Neoagent.SessionStorage
----@field _entries Neoagent.JournalEntry[]
----@field _by_id Neoagent.JournalIndex
----@field _leaf_id? string
+---@field _journal Neoagent.Journal
 local Session = {}
 Session.__index = Session
 
@@ -89,16 +87,6 @@ Session.__index = Session
 ---@field reset boolean
 ---@field cursor Neoagent.MessageCursor
 
----@param bytes? integer
----@return string
-local function random_id(bytes)
-  return (
-    assert(vim.uv.random(bytes or 8)):gsub(".", function(char)
-      return string.format("%02x", char:byte())
-    end)
-  )
-end
-
 ---@param self Neoagent.Session
 ---@param entry_type "message"|"compaction"|"leaf"
 ---@param values? table<string, unknown>
@@ -106,25 +94,15 @@ end
 ---@return_overload true, nil, Neoagent.JournalEntry
 ---@return_overload nil, Neoagent.Error
 local function memory_append(self, entry_type, values)
-  local entry, err = tree.prepare_entry({
-    type = entry_type,
-    id = random_id(),
-    parent_id = self._leaf_id or vim.NIL,
-    created_at = util.now_ms(),
-    payload = values or {},
-    by_id = self._by_id,
-  })
+  local entry, err = tree.next_entry(self._journal, entry_type, values)
   if not entry then
     return nil, util.error("session", "Invalid " .. tostring(entry_type), err)
   end
-  self._entries[#self._entries + 1] = entry
-  self._by_id[entry.id] = entry
+  tree.commit_entry(self._journal, entry)
   if entry.type == "leaf" then
-    self._leaf_id = entry.target_id ~= vim.NIL and entry.target_id or nil
-    local path = assert(tree.indexed_path(self._by_id, self._leaf_id == nil and vim.NIL or self._leaf_id))
+    local path = assert(tree.journal_path(self._journal))
     self._projection:replace(tree.messages(path, false))
   else
-    self._leaf_id = entry.id
     assert(self._projection:append(tree.entry_messages(entry)))
   end
   return true, nil, util.copy(entry)
@@ -251,8 +229,8 @@ function Session:context_messages()
     end
     return normalized
   end
-  if #self._entries > 0 then
-    local messages, err = tree.indexed_context_messages(self._by_id, self._leaf_id or vim.NIL)
+  if #self._journal.entries > 0 then
+    local messages, err = tree.indexed_context_messages(self._journal.by_id, self._journal.leaf_id or vim.NIL)
     if not messages then
       return nil, util.error("session", "Failed to build session context", err)
     end
@@ -267,7 +245,7 @@ function Session:checkpoint_identity()
     return self._store:checkpoint_identity()
   end
   if not self._store then
-    local identity, err = tree.indexed_checkpoint_identity(self._by_id, self._leaf_id or vim.NIL)
+    local identity, err = tree.indexed_checkpoint_identity(self._journal.by_id, self._journal.leaf_id or vim.NIL)
     if err then
       return nil, util.error("session", "Failed to read checkpoint identity", err)
     end
@@ -285,7 +263,7 @@ function Session:entries()
   if self._store and type(self._store.entries) == "function" then
     return self._store:entries()
   end
-  return util.copy(self._entries)
+  return util.copy(self._journal.entries)
 end
 
 ---@param id string
@@ -294,7 +272,7 @@ function Session:entry(id)
   if self._store and type(self._store.entry) == "function" then
     return self._store:entry(id)
   end
-  return util.copy(self._by_id[id])
+  return util.copy(self._journal.by_id[id])
 end
 
 ---@return string?
@@ -302,7 +280,7 @@ function Session:leaf_id()
   if self._store and type(self._store.leaf_id) == "function" then
     return self._store:leaf_id()
   end
-  return self._leaf_id
+  return self._journal.leaf_id
 end
 
 ---@param ... string|nil
@@ -311,16 +289,7 @@ function Session:path(...)
   if self._store and type(self._store.path) == "function" then
     return self._store:path(...)
   end
-  local requested
-  if select("#", ...) > 0 then
-    requested = select(1, ...)
-  else
-    requested = self._leaf_id
-  end
-  if requested == nil then
-    requested = vim.NIL
-  end
-  local path, err = tree.indexed_path(self._by_id, requested)
+  local path, err = tree.journal_path(self._journal, ...)
   if not path then
     return nil, util.error("session", "Failed to build session path", err)
   end
@@ -343,7 +312,7 @@ function Session:transcript_entries(segment_id, direction)
     entries, err, history = tree.transcript_entries(path, segment_id, direction)
   else
     entries, err, history =
-      tree.indexed_transcript_entries(self._by_id, self._leaf_id or vim.NIL, segment_id, direction)
+      tree.indexed_transcript_entries(self._journal.by_id, self._journal.leaf_id or vim.NIL, segment_id, direction)
   end
   if not entries then
     return nil, util.error("session", "Failed to build session transcript", err)
@@ -533,12 +502,7 @@ function M.new(opts)
     return nil, util.error("session", "messages, entries, and store are mutually exclusive")
   end
   local projection = assert(projections.new())
-  ---@type Neoagent.JournalEntry[]
-  local entries = {}
-  ---@type Neoagent.JournalIndex
-  local by_id = {}
-  ---@type string?
-  local leaf_id
+  local journal = tree.journal()
   ---@type Neoagent.SessionMetadata?
   local store_metadata
   if opts.store ~= nil then
@@ -570,10 +534,8 @@ function M.new(opts)
     if opts.leaf_id ~= nil and opts.leaf_id ~= validated.leaf_id then
       return nil, util.error("session", "Invalid Session entries", "active leaf does not match the entry journal")
     end
-    entries = validated.entries
-    by_id = validated.by_id
-    leaf_id = validated.leaf_id
-    local path, path_err = tree.indexed_path(by_id, leaf_id == nil and vim.NIL or leaf_id)
+    journal = tree.journal(validated)
+    local path, path_err = tree.journal_path(journal)
     if not path then
       return nil, util.error("session", "Invalid Session entries", path_err)
     end
@@ -594,20 +556,18 @@ function M.new(opts)
       ---@type Neoagent.MessageEntry
       local entry = {
         type = "message",
-        id = random_id(),
-        parent_id = leaf_id or vim.NIL,
+        id = tree.random_id(),
+        parent_id = journal.leaf_id or vim.NIL,
         created_at = util.now_ms(),
         message = util.copy(message),
       }
-      entries[#entries + 1] = entry
-      by_id[entry.id] = entry
-      leaf_id = entry.id
+      tree.commit_entry(journal, entry)
     end
     projection:replace(messages)
   end
   local id = opts.id
   if id == nil then
-    id = store_metadata and store_metadata.id or random_id(12)
+    id = store_metadata and store_metadata.id or tree.random_id(12)
   end
   if type(id) ~= "string" or id == "" then
     return nil, util.error("session", "Session id must be a non-empty string")
@@ -635,9 +595,7 @@ function M.new(opts)
     _store = opts.store,
     _files = attachment_store,
     _file_cache = cache,
-    _entries = entries,
-    _by_id = by_id,
-    _leaf_id = leaf_id,
+    _journal = journal,
   }, Session)
 end
 

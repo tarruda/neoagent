@@ -1,14 +1,12 @@
 ---@class Neoagent.AgentActivity
----@field id integer
----@field kind string
 ---@field phase string
 ---@field accepted boolean
 ---@field finalized boolean
 ---@field provider_lease? fun(): boolean?, Neoagent.Error?
+---@field destroy_runtimes? fun() Deferred until provider use ends.
 ---@field run? Neoagent.AgentRun
 ---@field steering_claim? Neoagent.SteeringClaim
 ---@field submission_id? integer
----@field base? Neoagent.AgentInteractionOptions
 ---@field observed_leaf? string
 ---@field transcript_count integer Durable messages represented by transcript publications.
 ---@field observed_files? table<string, table<string, boolean>> Completed file observations by Tool call.
@@ -49,7 +47,6 @@ local util = require("neoagent.util")
 ---@field prompt string
 ---@field workspace? Neoagent.Workspace
 ---@field thinking_level? Neoagent.ThinkingLevel
----@field activity? Neoagent.AgentActivity
 ---@field model_options Neoagent.StreamOverrides
 
 ---@class Neoagent.AgentCompactionSuccess: Neoagent.CompactionSuccess
@@ -76,16 +73,14 @@ local util = require("neoagent.util")
 ---@field config Neoagent.Config<Neoagent.AgentToolEnvironment>
 ---@field notify fun(message: string, level?: integer)
 ---@field publish fun(publication: Neoagent.AgentRunPublication)
+---@field publish_activity fun()
 ---@field publish_messages fun()
 ---@field update_context fun()
 ---@field sync_tools fun()
 ---@field follow_latest fun(): boolean
----@field require_workspace_trust fun()
----@field ensure_session fun()
 ---@field ensure_model fun(): unknown
 ---@field commit_model_preference fun(): boolean?, Neoagent.Error?
----@field copy_toolset fun(value: Neoagent.AgentToolset): Neoagent.AgentToolset
----@field request_environment fun(prompt: string, toolset: Neoagent.AgentToolset): Neoagent.PreparedProfilePrompt
+---@field request_environment fun(prompt: string): Neoagent.PreparedProfilePrompt, Neoagent.AgentToolset
 ---@field refresh_buffer fun(path: string)
 ---@field provider_event? fun(event: Neoagent.AgentEvent)
 ---@field interaction? fun(options: Neoagent.AgentInteractionOptions): Neoagent.ChatRun
@@ -96,8 +91,8 @@ local util = require("neoagent.util")
 
 ---@class Neoagent.RunLifecycle
 ---@field send fun(text: string): Neoagent.AgentRun|true|nil, Neoagent.Error?, integer?, ('turn'|'steering')?
----@field steer fun(text: string): true?, Neoagent.Error?, integer?, 'steering'?
----@field resubmit_steering fun(submission_id: integer): Neoagent.AgentRun?, Neoagent.Error?, integer?, 'turn'?
+---@field steer fun(text: string, restored_id?: integer): true?, Neoagent.Error?, integer?, 'steering'?
+---@field resubmit_steering fun(submission_id: integer, text?: string): Neoagent.AgentRun|true|nil, Neoagent.Error?, integer?, ('turn'|'steering')?
 ---@field dequeue_steering fun(): string[], integer[]
 ---@field compact fun(instructions?: string): Neoagent.AgentRun?, Neoagent.Error?
 ---@field stop fun(): boolean
@@ -369,32 +364,6 @@ local function is_retryable_error(err)
   return false
 end
 
----@async
----@param milliseconds number
----@return boolean
-local function retry_delay(milliseconds)
-  return async.await(function(done)
-    local timer = vim.uv.new_timer()
-    if not timer then
-      done.reject(util.error("agent", "Failed to create retry timer"))
-      return
-    end
-    timer:start(math.max(1, math.floor(milliseconds)), 0, function()
-      timer:stop()
-      if not timer:is_closing() then
-        timer:close()
-      end
-      done.resolve(true)
-    end)
-    return function()
-      timer:stop()
-      if not timer:is_closing() then
-        timer:close()
-      end
-    end
-  end)
-end
-
 ---@param result Neoagent.AgentRunResult?
 ---@return boolean
 local function is_context_overflow(result)
@@ -495,16 +464,8 @@ function M.new(opts)
   local component = opts.compaction_component or require("neoagent.compaction").for_config(config.compaction)
   local selection = state.request_selection
   local lifecycle = {}
-  ---@type fun(prompt: string, claim?: Neoagent.SteeringClaim, id?: integer): Neoagent.AgentRun?, Neoagent.Error?
-  local submit
-  ---@type fun()
-  local schedule_steering
-
-  ---@return integer
-  local function next_submission_id()
-    state.next_submission_id = state.next_submission_id + 1
-    return state.next_submission_id
-  end
+  local last_submission_id = 0
+  local held_through = 0
 
   ---@param diagnostic Neoagent.AsyncDiagnostic
   local function report_callback(diagnostic)
@@ -517,11 +478,28 @@ function M.new(opts)
     return state.activity == activity and not activity.finalized
   end
 
+  ---@param label string
+  ---@param callback fun()
+  local function try_publish(label, callback)
+    if state.destroyed then
+      return
+    end
+    local ok, err = pcall(callback)
+    if not ok then
+      pcall(
+        opts.notify,
+        "failed to publish Agent " .. label .. ": " .. util.normalize_error(err, "agent").message,
+        vim.log.levels.ERROR
+      )
+    end
+  end
+
   ---@param activity Neoagent.AgentActivity
   ---@param phase string
   local function set_phase(activity, phase)
     activity.phase = phase
     if not state.destroyed then
+      opts.publish_activity()
       opts.update_context()
     end
   end
@@ -541,17 +519,27 @@ function M.new(opts)
     end
   end
 
-  ---@return boolean
-  local function destroy_runtimes_if_ready()
-    if not state.destroyed or state.activity ~= nil then
-      return false
+  ---@param activity Neoagent.AgentActivity
+  local function release_activity(activity)
+    if activity.provider_lease then
+      release_provider(activity)
     end
-    local destroy = state.destroy_runtimes
-    state.destroy_runtimes = nil
-    if destroy then
-      pcall(destroy)
+    if state.activity == activity then
+      state.activity = nil
+      opts.publish_activity()
     end
-    return destroy ~= nil
+    if activity.destroy_runtimes then
+      pcall(activity.destroy_runtimes)
+    end
+  end
+
+  ---@param activity Neoagent.AgentActivity
+  local function restore_claim(activity)
+    local claim = activity.steering_claim
+    activity.steering_claim = nil
+    if claim then
+      claim:rollback()
+    end
   end
 
   ---@return true?, Neoagent.Error?
@@ -702,6 +690,7 @@ function M.new(opts)
       opts.update_context()
     elseif event.type == "provider_status" then
       state.provider_status = type(event.text) == "string" and event.text or nil
+      opts.publish_activity()
       opts.update_context()
     elseif event.type == "inference_stats" then
       publish_inference_stats(state, event --[[@as Neoagent.ModelInferenceStats]], opts.update_context)
@@ -739,6 +728,9 @@ function M.new(opts)
   ---@param installed? fun(run: Neoagent.Run<R, E>)
   ---@return Neoagent.RunResult<R>
   local function await_operation(outer, activity, factory, call, label, installed)
+    if outer:is_cancelled() then
+      return cancelled_result()
+    end
     local buffered = {}
     local active = false
     local finished = false
@@ -1022,12 +1014,16 @@ function M.new(opts)
       activity.steering_claim:commit()
       activity.steering_claim = nil
     end
-    activity.transcript_count = state.session:_message_count()
-    if not opts.follow_latest() then
-      opts.publish_messages()
-    end
-    activity.observed_leaf = state.session:leaf_id()
-    opts.update_context()
+    -- Show the committed prompt before input history is saved, but a failed
+    -- refresh must not leave the Applet waiting for durable acceptance.
+    try_publish("transcript", function()
+      activity.transcript_count = state.session:_message_count()
+      if not opts.follow_latest() then
+        opts.publish_messages()
+      end
+      activity.observed_leaf = state.session:leaf_id()
+      opts.update_context()
+    end)
     publish_submission(activity, activity.submission_id, prompt, type(entry) == "table" and entry.id or nil)
     local committed, commit_err = opts.commit_model_preference()
     if not committed then
@@ -1108,16 +1104,16 @@ function M.new(opts)
           state.inference_stats = nil
           local wait = tonumber(rawget(done.error, "retry_after_ms"))
             or retry_settings.base_delay_ms * (2 ^ (stream_retries - 1))
-          wait = math.max(0, math.min(60000, wait))
+          wait = math.max(1, math.min(60000, math.floor(wait)))
           state.provider_status = string.format("Reconnecting… %d/%d", stream_retries, retry_limit)
           set_phase(activity, "retrying")
-          local waited, wait_err = pcall(retry_delay, wait)
+          local waited, wait_err = pcall(async.sleep, wait)
           state.provider_status = nil
           if outer:is_cancelled() then
             return cancelled_result()
           end
           if not waited then
-            return failed_result(wait_err, "agent")
+            return failed_result("Failed to create retry timer: " .. util.normalize_error(wait_err).message)
           end
           done = run_interaction(outer, activity, base, true, stream_retries)
         else
@@ -1127,19 +1123,16 @@ function M.new(opts)
     end
   end
 
-  schedule_steering = function()
-    if state.destroyed or state.activity ~= nil or state.steering:count() == 0 then
+  local function schedule_steering()
+    local id = state.steering:next_id(held_through)
+    if state.destroyed or state.activity ~= nil or not id then
       return
     end
-    local message = assert(state.steering:first())
     vim.schedule(function()
-      local head = state.steering:first()
-      if state.destroyed or state.activity ~= nil or not head or head.id ~= message.id then
+      if state.destroyed or state.activity ~= nil or state.steering:next_id(held_through) ~= id then
         return
       end
-      local claim = assert(state.steering:claim(message.id))
-      opts.update_context()
-      submit(message.message.content, claim, message.id)
+      lifecycle.resubmit_steering(id)
     end)
   end
 
@@ -1175,11 +1168,7 @@ function M.new(opts)
 
   ---@param activity Neoagent.AgentActivity
   ---@param result Neoagent.AgentRunResult
-  ---@return boolean
   local function finalize(activity, result)
-    if activity.finalized then
-      return false
-    end
     activity.finalized = true
     activity.phase = "finalizing"
     local projected, completion = pcall(completion_value, result)
@@ -1187,271 +1176,260 @@ function M.new(opts)
       completion = completion_value(failed_result(completion, "agent"))
     end
     local owned = state.activity == activity
-    if not activity.accepted and activity.steering_claim then
-      local restored = activity.steering_claim:rollback()
-      activity.steering_claim = nil
-      if restored and not state.destroyed then
-        opts.update_context()
-      end
-    end
+    restore_claim(activity)
     if owned then
       state.live_usage = nil
       state.provider_status = nil
       retain_completed_inference_stats(state)
-      local published, publish_err = pcall(function()
-        if not state.destroyed then
-          if completion.status == "cancelled" then
-            reconcile_cancelled(activity)
-          end
-          opts.update_context()
+      try_publish("completion", function()
+        if completion.status == "cancelled" then
+          reconcile_cancelled(activity)
         end
+        opts.update_context()
       end)
       -- Context subscribers can attach or navigate before finish. Make the
       -- completion replayable only after those subscribers have returned.
       state.last_result = completion
-      if published and not state.destroyed then
-        published, publish_err = pcall(function()
-          opts.publish({ type = "finish", result = completion })
-        end)
-      end
-      if not published then
-        pcall(
-          opts.notify,
-          "failed to publish Agent completion: " .. util.normalize_error(publish_err, "agent").message,
-          vim.log.levels.ERROR
-        )
-      end
+      try_publish("completion", function()
+        opts.publish({ type = "finish", result = completion })
+      end)
     end
-    release_provider(activity)
-    if state.activity == activity then
-      state.activity = nil
-    end
-    destroy_runtimes_if_ready()
-    if owned and not state.destroyed and completion.ok and activity.accepted then
+    release_activity(activity)
+    -- Manual compaction has no prompt to accept. A successful checkpoint
+    -- can start the next queued turn as soon as it releases the provider.
+    if
+      owned
+      and completion.ok
+      and not assert(activity.run):is_cancelled()
+      and (activity.submission_id == nil or activity.accepted)
+    then
       schedule_steering()
     end
-    return true
   end
 
-  ---@param kind string
-  ---@param release Neoagent.ProviderRelease
-  ---@param pipeline async fun(run: Neoagent.AgentRun, activity: Neoagent.AgentActivity): Neoagent.AgentRunResult
-  ---@param activity_values? {steering_claim?: Neoagent.SteeringClaim, submission_id?: integer, base?: Neoagent.AgentInteractionOptions}
+  ---@param activity Neoagent.AgentActivity
+  ---@param pipeline async fun(run: Neoagent.AgentRun): Neoagent.AgentRunResult
   ---@return Neoagent.AgentRun
-  local function install_activity(kind, release, pipeline, activity_values)
-    state.run_id = state.run_id + 1
-    ---@type Neoagent.AgentActivity
-    local activity = {
-      id = state.run_id,
-      kind = kind,
-      phase = "preparing",
-      accepted = false,
-      provider_lease = release,
-      finalized = false,
-      observed_leaf = state.session:leaf_id(),
-      transcript_count = state.session:_message_count(),
-    }
-    for key, value in pairs(activity_values or {}) do
-      activity[key] = value
-    end
-    if activity.base then
-      activity.base.activity = activity
-      activity.base = nil
-    end
-    local open_gate
-    local outer = async.run(function(run)
-      async.await(function(done)
-        open_gate = done.resolve
-        return function() end
+  local function install_activity(activity, pipeline)
+    ---@type Neoagent.AwaitCallbacks<boolean>?
+    local gate
+    ---@async
+    ---@param run Neoagent.AgentRun
+    ---@return Neoagent.AgentRunResult
+    local function execute(run)
+      -- A failure or cancellation at the gate must release the activity
+      -- before the Run completes, just like a failure in the pipeline.
+      local completed, result = pcall(function()
+        async.await(function(done)
+          gate = done
+        end)
+        return pipeline(run)
       end)
-      local completed, result = pcall(pipeline, run, activity)
       if not completed then
         result = failed_result(result, "agent")
       end
       finalize(activity, result)
       return result
-    end, {
-      on_done = function(result)
-        finalize(activity, result)
-      end,
-      report = report_callback,
-      error_kind = "agent",
-    })
+    end
+    local outer = async.run(execute, { report = report_callback, error_kind = "agent" })
     activity.run = outer
-    state.activity = activity
     state.pending_events = {}
     state.last_result = nil
-    if not state.destroyed then
-      opts.update_context()
+    local start = assert(gate, "Agent activity gate was not installed")
+    local published, err = pcall(opts.update_context)
+    if published then
+      start.resolve(true)
+    else
+      start.reject(util.normalize_error(err, "agent"))
     end
-    assert(type(open_gate) == "function", "Agent activity gate was not installed")
-    open_gate(true)
     return outer
   end
 
+  ---@param activity Neoagent.AgentActivity
+  local function check_preparing(activity)
+    if state.destroyed then
+      error(util.error("agent", "Agent is destroyed"), 0)
+    end
+    if activity.phase == "stopping" then
+      error(async.cancelled_error, 0)
+    end
+  end
+
+  ---@param activity Neoagent.AgentActivity
   ---@param prompt string
-  ---@return Neoagent.AgentInteractionOptions, Neoagent.ProviderRelease
-  local function prepare_submission(prompt)
-    opts.require_workspace_trust()
-    opts.ensure_session()
-    opts.ensure_model()
-    local release = opts.acquire_provider()
-    assert(type(release) == "function", "provider acquisition must return a release function")
-    local prepared, value = pcall(function()
-      local toolset = opts.copy_toolset(state.toolset)
-      local tools = toolset.tools
-      ---@type Neoagent.Model
-      local model = assert(selection:model())
-      local snapshot = selection:snapshot({ persisted = true })
-      local thinking_level = selection:thinking_level()
-      local environment = opts.request_environment(prompt, toolset)
-      ---@type Neoagent.AgentInteractionOptions
-      local base = {
-        session = state.session,
-        prompt = prompt,
-        model = model,
-        system_prompt = environment.system_prompt,
-        prepare_request = environment.prepare_request,
-        tools = tools,
+  ---@return Neoagent.AgentInteractionOptions
+  local function prepare_submission(activity, prompt)
+    ---@type Neoagent.Model
+    local model = assert(selection:model())
+    local snapshot = selection:snapshot({ persisted = true })
+    local thinking_level = selection:thinking_level()
+    local environment, toolset = opts.request_environment(prompt)
+    local tools = toolset.tools
+    ---@type Neoagent.AgentInteractionOptions
+    local base = {
+      session = state.session,
+      prompt = prompt,
+      model = model,
+      system_prompt = environment.system_prompt,
+      prepare_request = environment.prepare_request,
+      tools = tools,
+      workspace = state.workspace,
+      context = {
+        files = state.session:files(),
         workspace = state.workspace,
-        context = {
-          files = state.session:files(),
-          workspace = state.workspace,
-          agent = config.name,
-          session_id = state.session_id,
-          processes = state.process_sessions,
-        },
+        agent = config.name,
+        session_id = state.session_id,
+        processes = state.process_sessions,
+      },
+      thinking_level = thinking_level,
+      session_state = snapshot,
+      report = opts.notify,
+      model_options = {
         thinking_level = thinking_level,
-        session_state = snapshot,
-        report = opts.notify,
-        model_options = {
-          thinking_level = thinking_level,
-          files = state.session:files(),
-          file_cache = state.session:file_cache(),
-        },
-      }
-      if opts.bind_tool_context then
-        base._bind_tool_context = opts.bind_tool_context(assert(base.context), assert(snapshot.model), tools)
+        files = state.session:files(),
+        file_cache = state.session:file_cache(),
+      },
+    }
+    if opts.bind_tool_context then
+      base._bind_tool_context = opts.bind_tool_context(assert(base.context), assert(snapshot.model), tools)
+    end
+    local execute = require("neoagent.agent_loop").validate_toolset(tools, toolset.execute_tool).execute_tool
+    ---@async
+    base.execute_tool = function(tool, arguments, ctx)
+      local call_id = assert(ctx.call).id
+      activity.observed_files = activity.observed_files or {}
+      -- Call IDs may be reused by a later inference. Each invocation starts
+      -- a fresh observation set, shared by publication events and its result.
+      activity.observed_files[call_id] = {}
+      local context = util.shallow_copy(ctx)
+      local environment = util.shallow_copy(assert(ctx.context))
+      environment.file_changed = function(path)
+        refresh_path(activity, call_id, path)
       end
-      local execute = require("neoagent.agent_loop").validate_toolset(tools, toolset.execute_tool).execute_tool
-      ---@async
-      base.execute_tool = function(tool, arguments, ctx)
-        local activity = assert(base.activity)
-        local call_id = assert(ctx.call).id
-        activity.observed_files = activity.observed_files or {}
-        -- Call IDs may be reused by a later inference. Each invocation starts
-        -- a fresh observation set, shared by publication events and its result.
-        activity.observed_files[call_id] = {}
-        local context = util.shallow_copy(ctx)
-        local environment = util.shallow_copy(assert(ctx.context))
-        environment.file_changed = function(path)
-          refresh_path(activity, call_id, path)
-        end
-        context.context = environment
-        return execute(tool, arguments, context)
+      context.context = environment
+      return execute(tool, arguments, context)
+    end
+    base.get_steering_messages = function()
+      local message, settle = state.steering:offer(held_through)
+      if not message then
+        return {}
       end
-      base.get_steering_messages = function()
-        local message, settle = state.steering:offer()
-        if not message then
-          return {}
+      local function acknowledge(committed, observation)
+        local selected = assert(assert(settle)(committed == true))
+        ---@cast selected Neoagent.SteeringRecord
+        if committed then
+          local entry_id = type(observation) == "table"
+              and type(observation._neoagent_entry_id) == "string"
+              and observation._neoagent_entry_id ~= ""
+              and observation._neoagent_entry_id
+            or nil
+          publish_submission(activity, selected.id, selected.message.content, entry_id)
         end
-        local owner = base.activity
-        local function acknowledge(committed, observation)
-          local selected = assert(assert(settle)(committed == true))
-          ---@cast selected Neoagent.SteeringRecord
-          opts.update_context()
-          if committed and owner then
-            local entry_id = type(observation) == "table"
-                and type(observation._neoagent_entry_id) == "string"
-                and observation._neoagent_entry_id ~= ""
-                and observation._neoagent_entry_id
-              or nil
-            publish_submission(owner, selected.id, selected.message.content, entry_id)
+        try_publish("steering context", opts.update_context)
+        return true
+      end
+      return { util.copy(message.message) }, acknowledge
+    end
+    ---@async
+    base.prepare_request_messages = function(_, model_options)
+      local parent = assert(async.current(), "request preparation requires an active Run")
+      local prepared_context, messages, prepare_err = pcall(prepare_context, parent, activity, {
+        system_prompt = model_options.system_prompt,
+        tools = model_options.tools or {},
+        model_options = model_options,
+        prepare_request = base.prepare_request,
+      })
+      if not prepared_context or not messages then
+        local err = util.normalize_error(prepared_context and prepare_err or messages, "model")
+        if err.kind == "compaction" then
+          err.operation = "compaction"
+        end
+        return nil, err
+      end
+      return messages,
+        nil,
+        function()
+          if activity.length_continuation then
+            activity.last_length_epoch = activity.compaction_epoch or 0
+            activity.length_continuation = nil
           end
-          return true
         end
-        return { util.copy(message.message) }, acknowledge
-      end
-      ---@async
-      base.prepare_request_messages = function(_, model_options)
-        local parent = assert(async.current(), "request preparation requires an active Run")
-        local owner = assert(base.activity)
-        local prepared_context, messages, prepare_err = pcall(prepare_context, parent, owner, {
-          system_prompt = model_options.system_prompt,
-          tools = model_options.tools or {},
-          model_options = model_options,
-          prepare_request = base.prepare_request,
-        })
-        if not prepared_context or not messages then
-          local err = util.normalize_error(prepared_context and prepare_err or messages, "model")
-          if err.kind == "compaction" then
-            err.operation = "compaction"
-          end
-          return nil, err
-        end
-        return messages,
-          nil,
-          function()
-            if owner.length_continuation then
-              owner.last_length_epoch = owner.compaction_epoch or 0
-              owner.length_continuation = nil
-            end
-          end
-      end
-      local closed, close_err = close_unmatched_calls()
-      if not closed then
-        error(close_err, 0)
-      end
+    end
+    check_preparing(activity)
+    local closed, close_err = close_unmatched_calls()
+    if not closed then
+      error(close_err, 0)
+    end
+    return base
+  end
+
+  -- Reserve the Agent before model resolution, provider listeners or the
+  -- prompt callback can re-enter it. On rejection no Run will own cleanup.
+  ---@param prompt? string
+  ---@param submission_id? integer
+  ---@param claim? Neoagent.SteeringClaim
+  ---@return Neoagent.AgentActivity?, Neoagent.Error?, Neoagent.AgentInteractionOptions?
+  local function admit(prompt, submission_id, claim)
+    ---@type Neoagent.AgentActivity
+    local activity = {
+      phase = "preparing",
+      accepted = false,
+      finalized = false,
+      submission_id = submission_id,
+      steering_claim = claim,
+      transcript_count = state.session:_message_count(),
+    }
+    state.activity = activity
+    local kind = prompt and "session" or "compaction"
+    local ok, value = pcall(function()
+      opts.publish_activity()
+      check_preparing(activity)
+      opts.ensure_model()
+      check_preparing(activity)
+      kind = "provider"
+      activity.provider_lease = opts.acquire_provider()
+      check_preparing(activity)
+      kind = "session"
+      local base = prompt and prepare_submission(activity, prompt) or nil
+      activity.observed_leaf = state.session:leaf_id()
+      activity.transcript_count = state.session:_message_count()
+      check_preparing(activity)
       return base
     end)
-    if not prepared then
-      pcall(release)
-      error(value, 0)
+    if not ok then
+      activity.finalized = true
+      restore_claim(activity)
+      release_activity(activity)
+      local err = util.normalize_error(value, kind)
+      if not state.destroyed then
+        -- Context can read the same unavailable store that rejected admission.
+        pcall(opts.update_context)
+        if err.kind ~= "cancelled" then
+          pcall(opts.notify, err.message, kind == "provider" and vim.log.levels.WARN or vim.log.levels.ERROR)
+        end
+      end
+      return nil, err
     end
-    return value, release
+    return activity, nil, value
   end
 
   ---@param prompt string
-  ---@param steering_claim Neoagent.SteeringClaim?
-  ---@param submission_id integer?
+  ---@param submission_id integer
+  ---@param claim? Neoagent.SteeringClaim
   ---@return Neoagent.AgentRun?, Neoagent.Error?
-  submit = function(prompt, steering_claim, submission_id)
-    local owned_claim = steering_claim
-    local function rollback_claim()
-      if not owned_claim then
-        return false
-      end
-      local restored = owned_claim:rollback()
-      owned_claim = nil
-      if restored and not state.destroyed then
-        opts.update_context()
-      end
-      return restored
-    end
-    if type(prompt) ~= "string" or util.trim(prompt) == "" then
-      rollback_claim()
-      return nil
-    end
-    local prepared, base, release = pcall(prepare_submission, prompt)
-    if not prepared then
-      rollback_claim()
-      local err = util.normalize_error(base, "session")
-      opts.notify(err.message, vim.log.levels.ERROR)
+  local function submit(prompt, submission_id, claim)
+    local activity, err, prepared = admit(prompt, submission_id, claim)
+    if not activity then
       return nil, err
     end
-    local outer = install_activity("interaction", release, function(run, activity)
+    local base = assert(prepared)
+    return install_activity(activity, function(run)
       base.model_options._turn = run
       base.on_accept = function(entry)
         accepted(activity, prompt, entry)
       end
       return interaction_pipeline(run, activity, base)
-    end, {
-      steering_claim = owned_claim,
-      submission_id = submission_id,
-      base = base,
-    })
-    owned_claim = nil
-    return outer
+    end)
   end
 
   ---@param text string
@@ -1463,14 +1441,19 @@ function M.new(opts)
     if state.activity then
       return lifecycle.steer(text)
     end
-    local submission_id = next_submission_id()
-    local run, err = submit(text, nil, submission_id)
+    if type(text) ~= "string" or util.trim(text) == "" then
+      return nil
+    end
+    last_submission_id = last_submission_id + 1
+    local submission_id = last_submission_id
+    local run, err = submit(text, submission_id)
     return run, err, run and submission_id or nil, "turn"
   end
 
   ---@param text string
+  ---@param restored_id? integer
   ---@return true?, Neoagent.Error?, integer?, "steering"?
-  function lifecycle.steer(text)
+  function lifecycle.steer(text, restored_id)
     if state.destroyed then
       return nil, util.error("agent", "Agent is destroyed")
     end
@@ -1478,39 +1461,35 @@ function M.new(opts)
       opts.notify("cannot steer while the agent is idle", vim.log.levels.WARN)
       return nil
     end
-    local submission_id = state.next_submission_id + 1
-    local record, err = state.steering:enqueue(submission_id, text, util.now_ms())
+    local submission_id = last_submission_id + 1
+    local record, err = state.steering:enqueue(submission_id, text, util.now_ms(), restored_id)
     if not record then
       return nil, err
     end
-    state.next_submission_id = submission_id
-    -- Presentation failure cannot reject steering that is already queued.
-    local followed, follow_err = pcall(opts.follow_latest)
-    if not followed then
-      opts.notify(
-        "could not show the latest transcript: " .. util.normalize_error(follow_err, "session").message,
-        vim.log.levels.ERROR
-      )
-    end
-    opts.update_context()
-    return true, nil, submission_id, "steering"
+    last_submission_id = submission_id
+    try_publish("transcript", opts.follow_latest)
+    try_publish("steering context", opts.update_context)
+    return true, nil, record.id, "steering"
   end
 
   ---@param submission_id integer
-  ---@return Neoagent.AgentRun?, Neoagent.Error?, integer?, "turn"?
-  function lifecycle.resubmit_steering(submission_id)
+  ---@param text? string
+  ---@return Neoagent.AgentRun|true|nil, Neoagent.Error?, integer?, ("turn"|"steering")?
+  function lifecycle.resubmit_steering(submission_id, text)
     if state.destroyed then
       return nil, util.error("agent", "Agent is destroyed")
     end
     if state.activity then
+      if text then
+        return lifecycle.steer(text, submission_id)
+      end
       return nil, util.error("steering", "The Agent is busy")
     end
-    local claim, err = state.steering:claim(submission_id)
+    local claim, err = state.steering:claim(submission_id, text)
     if not claim then
       return nil, err
     end
-    opts.update_context()
-    local run, submit_err = submit(claim.record.message.content, claim, claim.record.id)
+    local run, submit_err = submit(claim.record.message.content, claim.record.id, claim)
     return run, submit_err, run and claim.record.id or nil, "turn"
   end
 
@@ -1522,7 +1501,7 @@ function M.new(opts)
       messages[#messages + 1] = record.message.content
       ids[#ids + 1] = record.id
     end
-    opts.update_context()
+    try_publish("steering context", opts.update_context)
     return messages, ids
   end
 
@@ -1540,26 +1519,23 @@ function M.new(opts)
       opts.notify("compaction is disabled")
       return nil
     end
-    local ensured, ensure_err = pcall(opts.ensure_model)
-    if not ensured then
-      local err = util.normalize_error(ensure_err, "compaction")
-      opts.notify(err.message, vim.log.levels.ERROR)
+    -- Only prompts queued during compaction may run automatically. Older
+    -- input may be back in the composer awaiting explicit resubmission.
+    local cutoff = last_submission_id
+    local activity, err = admit()
+    if not activity then
       return nil, err
     end
-    local acquired, release = pcall(opts.acquire_provider)
-    if not acquired then
-      local err = util.normalize_error(release, "provider")
-      opts.notify(err.message, vim.log.levels.WARN)
-      return nil, err
-    end
-    local outer = install_activity("manual_compaction", release, function(run, activity)
-      local toolset = opts.copy_toolset(state.toolset)
-      local environment = opts.request_environment("", toolset)
+    held_through = cutoff
+    return install_activity(activity, function(run)
+      local environment, toolset = opts.request_environment("")
+      if run:is_cancelled() then
+        return cancelled_result()
+      end
       local request = compaction_request(environment, toolset.tools)
       local result, err = run_compaction(run, activity, request, "manual", instructions)
       return result or failed_result(err or util.error("compaction", "Nothing to compact"), "compaction")
     end)
-    return outer
   end
 
   ---@return boolean
@@ -1569,10 +1545,13 @@ function M.new(opts)
       return false
     end
     activity.phase = "stopping"
-    if not state.destroyed then
-      opts.update_context()
+    if activity.run then
+      activity.run:cancel()
     end
-    assert(activity.run):cancel()
+    if current(activity) then
+      opts.publish_activity()
+      try_publish("stopping context", opts.update_context)
+    end
     return true
   end
 

@@ -2,7 +2,6 @@ local limits = require("neoagent.rpc.tool_limits")
 local methods = require("neoagent.rpc.methods")
 local identities = require("neoagent.tools.identities")
 local common = require("neoagent.tools.common")
-local util = require("neoagent.util")
 local invocations = require("neoagent.tools.invocation")
 
 local M = {}

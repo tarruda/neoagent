@@ -441,23 +441,26 @@ describe("neoagent.agent_loop", function()
     assert.are.equal(0, #model.requests)
   end)
 
-  it("blocks encrypted context from another Model before inference", function()
-    local model = fake_model.new({})
-    local result = wait(agent_loop.run({
-      model = model,
-      messages = { { role = "user", content = "continue" } },
-      prepare_request_messages = function()
-        return { {
-          role = "nativeCompaction", api = model.api, provider = model.provider,
-          model = "earlier-model", encrypted_content = "synthetic",
-        }, { role = "user", content = "continue" } }
-      end,
-    }))
-    assert.is_false(result.ok)
-    assert.matches("Encrypted context requires its original API, provider, and Model",
-      assert(result.error).message)
-    assert.are.equal(0, #model.requests)
-  end)
+  for _, source in ipairs({ "history", "projection" }) do
+    it("blocks encrypted context from another Model in the request " .. source, function()
+      local model = fake_model.new({})
+      ---@type Neoagent.RequestMessage[]
+      local messages = { {
+        role = "nativeCompaction", api = model.api, provider = model.provider,
+        model = "earlier-model", encrypted_content = "synthetic",
+      }, { role = "user", content = "continue" } }
+      local result = wait(agent_loop.run({
+        model = model,
+        messages = { { role = "user", content = "continue" } },
+        prepare_request_messages = source == "history" and function() return messages end or nil,
+        prepare_request = source == "projection" and function() return { messages = messages } end or nil,
+      }))
+      assert.is_false(result.ok)
+      assert.are.equal(0, #model.requests)
+      assert.matches("Encrypted context requires its original API, provider, and Model",
+        assert(result.error).message)
+    end)
+  end
 
   it("honors cancellation while acknowledging the final request", function()
     local model = fake_model.new({})

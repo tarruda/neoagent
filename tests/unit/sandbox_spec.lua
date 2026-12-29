@@ -1517,6 +1517,8 @@ describe("neoagent sandbox execution", function()
         return "deny"
       end))
       assert.is_true(assert(assert(value.execution).sandbox).denied_by_user)
+      local argv = require("neoagent.tools.command").argv("rm /outside/test.md")
+      argv[1] = vim.fn.exepath((assert(argv[1])))
       assert.are.equal(table.concat({
         "Run this tool once outside the sandbox?",
         "",
@@ -1524,7 +1526,7 @@ describe("neoagent sandbox execution", function()
         "Working directory: " .. root,
         "Agent justification: The workspace policy denied this operation before execution.",
         "",
-        "Shell argv: " .. vim.json.encode(require("neoagent.tools.command").argv("rm /outside/test.md"))
+        "Shell argv: " .. vim.json.encode(argv)
           .. "\\x0AWorking directory: " .. root,
         "",
         "This grants the tool your full user filesystem, process, environment, and network authority for this call.",

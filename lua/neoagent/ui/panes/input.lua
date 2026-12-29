@@ -8,7 +8,6 @@ local ui = Applet.Pane.nodes
 ---@field config Neoagent.UIConfigInput
 ---@field completion boolean
 ---@field footer? string
----@field virtual_lines Applet.TextRun[][]
 
 ---@class Neoagent.InputPaneCallbacks
 ---@field submit fun(text: string): unknown
@@ -108,7 +107,7 @@ local function render(state)
       child = ui.virtual({
         key = "input:virtual",
         placement = "above-end",
-        lines = state.virtual_lines or {},
+        lines = {},
       }),
     }),
     chrome = {
@@ -170,7 +169,6 @@ function Input.new(opts)
     state = {
       config = opts.config,
       footer = nil,
-      virtual_lines = {},
       completion = opts.config.completion == true,
     },
   }, Input)
@@ -262,26 +260,12 @@ function Input:replace_text(text, cursor)
   return self:set_text(text, cursor)
 end
 
----@param state Neoagent.InputPaneState?
-function Input:set_state(state)
-  self.state = state or self.state
-  self.pane:set_state(self.state)
-end
-
 ---@param config Neoagent.UIConfigInput?
 function Input:set_config(config)
   self.config = config or {}
   self.state = vim.tbl_extend("force", {}, self.state, {
     config = self.config,
     completion = self.config.completion == true,
-  })
-  self.pane:set_state(self.state)
-end
-
----@param lines Applet.TextRun[][]?
-function Input:set_virtual_lines(lines)
-  self.state = vim.tbl_extend("force", {}, self.state, {
-    virtual_lines = lines or {},
   })
   self.pane:set_state(self.state)
 end

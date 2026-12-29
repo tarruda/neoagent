@@ -446,14 +446,6 @@ function Authentication:activity_kind()
   end
 end
 
----@param callback? fun(active: boolean)
----@return (fun(active: boolean))?
-function Authentication:set_activity_callback(callback)
-  assert(callback == nil or type(callback) == "function", "authentication activity callback must be a function")
-  self.on_activity = callback
-  return callback
-end
-
 ---@param method_id? string
 ---@return Neoagent.AuthenticationLoginRun|true|nil, Neoagent.Error?
 function Authentication:login(method_id)

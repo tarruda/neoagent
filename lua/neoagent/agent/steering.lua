@@ -8,6 +8,7 @@ local M = {}
 ---@class Neoagent.SteeringRecord
 ---@field id integer
 ---@field message Neoagent.SteeringMessage
+---@field requeued_at? integer Submission sequence of an explicit retry.
 
 ---@class Neoagent.SteeringClaim
 ---@field record Neoagent.SteeringRecord
@@ -48,14 +49,10 @@ function Steering.new()
   }, Steering)
 end
 
----@param id integer
 ---@param text string
----@param timestamp integer
----@return Neoagent.SteeringRecord?, Neoagent.Error?
-function Steering:enqueue(id, text, timestamp)
-  if type(id) ~= "number" or id < 1 or id % 1 ~= 0 then
-    return nil, util.error("steering", "steering id must be a positive integer")
-  end
+---@param timestamp integer?
+---@return Neoagent.SteeringMessage?, Neoagent.Error?
+local function steering_message(text, timestamp)
   if type(text) ~= "string" or util.trim(text) == "" then
     return nil, util.error("steering", "steering text must contain content")
   end
@@ -68,9 +65,6 @@ function Steering:enqueue(id, text, timestamp)
   then
     return nil, util.error("steering", "steering timestamp must be a non-negative integer")
   end
-  if index_of(self, id) then
-    return nil, util.error("steering", "steering ids must be unique")
-  end
   local message, message_err = semantic_message.normalize({
     role = "user",
     content = text,
@@ -80,14 +74,57 @@ function Steering:enqueue(id, text, timestamp)
     return nil, util.error("steering", "invalid steering message", message_err)
   end
   ---@cast message Neoagent.SteeringMessage
-  local record = { id = id, message = message }
+  return message
+end
+
+---@param id integer
+---@param text string
+---@param timestamp integer
+---@param restored_id? integer
+---@return Neoagent.SteeringRecord?, Neoagent.Error?
+function Steering:enqueue(id, text, timestamp, restored_id)
+  if type(id) ~= "number" or id < 1 or id % 1 ~= 0 then
+    return nil, util.error("steering", "steering id must be a positive integer")
+  end
+  if index_of(self, id) then
+    return nil, util.error("steering", "steering ids must be unique")
+  end
+  local message, err = steering_message(text, timestamp)
+  if not message then
+    return nil, err
+  end
+  if restored_id then
+    local index, previous = index_of(self, restored_id)
+    if not previous then
+      return nil, util.error("steering", "Steering submission is unavailable")
+    end
+    if previous == self._offered then
+      return nil, util.error("agent", "Steering acknowledgement is pending")
+    end
+    table.remove(self._records, index)
+  end
+  -- An explicit retry keeps its identity but takes a new place in the queue.
+  local record = { id = restored_id or id, message = message, requeued_at = restored_id and id }
   self._records[#self._records + 1] = record
   return copy_record(record)
 end
 
+---@param self Neoagent.Steering
+---@param after integer
 ---@return Neoagent.SteeringRecord?
-function Steering:first()
-  return copy_record(self._records[1])
+local function next_record(self, after)
+  for _, record in ipairs(self._records) do
+    if (record.requeued_at or record.id) > after then
+      return record
+    end
+  end
+end
+
+---@param after integer
+---@return integer?
+function Steering:next_id(after)
+  local record = next_record(self, after)
+  return record and record.id
 end
 
 ---@return string[]
@@ -97,10 +134,11 @@ function Steering:texts()
   end, self._records)
 end
 
+---@param after? integer
 ---@return Neoagent.SteeringRecord?, (fun(committed: boolean): Neoagent.SteeringRecord|false)?
-function Steering:offer()
+function Steering:offer(after)
   assert(self._offered == nil, "a steering record is already awaiting acknowledgement")
-  local record = self._records[1]
+  local record = next_record(self, after or 0)
   if not record then
     return nil
   end
@@ -128,8 +166,9 @@ function Steering:offer()
 end
 
 ---@param id integer
+---@param text? string
 ---@return Neoagent.SteeringClaim?, Neoagent.Error?
-function Steering:claim(id)
+function Steering:claim(id, text)
   assert(type(id) == "number" and id >= 1 and id % 1 == 0, "steering id must be a positive integer")
   if self._offered then
     return nil, util.error("steering", "Cannot claim steering while acknowledgement is pending")
@@ -137,6 +176,13 @@ function Steering:claim(id)
   local index, record = index_of(self, id)
   if not record then
     return nil, util.error("steering", "Steering submission is unavailable")
+  end
+  if text ~= nil and text ~= record.message.content then
+    local message, err = steering_message(text, record.message.timestamp)
+    if not message then
+      return nil, util.error("agent", assert(err).message, err)
+    end
+    record.message = message
   end
   table.remove(self._records, index)
   local active = true
@@ -174,11 +220,6 @@ function Steering:clear()
   local changed = #self._records > 0
   self._records = {}
   return changed
-end
-
----@return integer
-function Steering:count()
-  return #self._records
 end
 
 M.new = Steering.new

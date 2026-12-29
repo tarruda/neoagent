@@ -673,7 +673,7 @@ describe("neoagent Provider Shell", function()
 
     assert.is_true(wait(assert(value:logout())).ok)
     assert.are.same({ "Log in" }, labels(assert(value:info()).operations))
-    assert.is_false(value:cancel_login())
+    assert.is_false(value:cancel())
   end)
 
   it("presents login choices in the open provider menu", function()
@@ -1737,14 +1737,14 @@ describe("neoagent Provider Shell", function()
     assert.are.equal("https://example.test", surface.uris[1])
     local login = assert(value:login("fake"))
     assert(type(login) == "table")
-    assert.is_true(value:is_authenticating())
+    assert.is_true(value:is_active())
     assert.are.same({ "Cancel login" }, labels(assert(value:info()).operations))
     local changed, changed_err = value:select("other")
     assert.is_nil(changed)
     assert.matches("Finish the active provider action", assert(changed_err).message)
     assert.is_true((value:run(assert(assert(value:info()).operations[1]).id)))
     assert.is_false(wait(login).ok)
-    assert.is_false(value:cancel_login())
+    assert.is_false(value:cancel())
 
     local selected, select_err = value:login("missing")
     assert.is_nil(selected)
@@ -2016,7 +2016,7 @@ describe("neoagent Provider Shell", function()
         return async.run(function() return async.await(function() end) end)
       end,
     })
-    assert.is_true(value:is_authenticating())
+    assert.is_true(value:is_active())
     local coordination = { active = true, finished = false }
     function coordination:finish() self.finished = true return true end
     local duplicate, duplicate_err = value:_start_action({
@@ -2196,7 +2196,7 @@ describe("neoagent Provider Shell", function()
         end)
       end,
     })
-    assert.is_true(value:is_authenticating())
+    assert.is_true(value:is_active())
     local logged_in, login_err = value:login("beta")
     assert.is_nil(logged_in)
     assert.matches("active provider action", assert(login_err).message)

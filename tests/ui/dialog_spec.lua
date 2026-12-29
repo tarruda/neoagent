@@ -671,10 +671,7 @@ describe("neoagent generic dialog UI", function()
         tools = {},
       })
       agents = { first, second }
-      local window = require("neoagent.applet")._from_agents({
-        agents = agents,
-        ui = config.resolve({}).ui,
-      })
+      local window = require("neoagent.applet").new({ agents = agents })
       windows[#windows + 1] = window
       assert(window:open())
       local dialogs = first:dialogs()
@@ -746,10 +743,7 @@ describe("neoagent generic dialog UI", function()
         tools = {},
       })
       agents = { first, second }
-      local window = require("neoagent.applet")._from_agents({
-        agents = agents,
-        ui = config.resolve({}).ui,
-      })
+      local window = require("neoagent.applet").new({ agents = agents })
       windows[#windows + 1] = window
       assert(window:open())
       local dialogs = first:dialogs()
@@ -827,10 +821,8 @@ describe("neoagent generic dialog UI", function()
       set_position = function() return true end,
       set_renderer = function(_, renderer) return renderer end,
     }
-    local window = require("neoagent.applet")._from_agents({
-      agents = agents,
-      ui = config.resolve({}).ui,
-      _view = function() return view --[[@as Neoagent.View]] end,
+    local window = require("neoagent.applet").new({
+      agents = { { agent = agent, view = function() return view --[[@as Neoagent.View]] end } },
     })
     windows[#windows + 1] = window
     assert(window:open())

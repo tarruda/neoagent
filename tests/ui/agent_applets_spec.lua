@@ -360,6 +360,72 @@ describe("neoagent Agent-owned Applets", function()
     assert.is_nil(draft.binding_restore)
   end)
 
+  it("rejects a provisional Agent even when its final context cannot be read", function()
+    local model = fake_model.new({ {
+      result = fake_model.assistant({ { type = "text", text = "created" } }),
+    } })
+    local restore = function() end
+    setup(model, {
+      system_prompt = function(ctx)
+        if ctx.prompt == "first" then
+          local session = ctx.session
+          local leaf_id, reads = session.leaf_id, 0
+          function session:leaf_id()
+            reads = reads + 1
+            if reads == 2 then error("initial context unavailable") end
+            if reads > 2 then error("store still offline") end
+            return leaf_id(self)
+          end
+          restore = function() session.leaf_id = leaf_id end
+        end
+        return "Instructions"
+      end,
+    })
+    local draft = applet:draft()
+    assert(draft)
+    local first = assert(draft:send("first"))
+    assert(type(first) == "table")
+    assert(vim.wait(1000, function() return first:is_done() end))
+    restore()
+    assert.matches("initial context unavailable", assert(assert(first:result()).error).message)
+    assert.are.equal(0, #applet:agents())
+    assert.is_nil(draft:agent())
+    assert.are.equal("first", draft:get_input())
+
+    draft:set_input("second")
+    local retry = assert(draft:send("second"))
+    assert(type(retry) == "table")
+    assert(vim.wait(1000, function() return retry:is_done() end))
+    assert.is_true(assert(retry:result()).ok)
+    assert.are.equal(1, #model.requests)
+    assert.are.equal("", draft:get_input())
+  end)
+
+  it("keeps the Agent bound when context fails after the first prompt commits", function()
+    setup(fake_model.new({}))
+    local draft = applet:draft()
+    assert(draft)
+    local run = assert(draft:send("first"))
+    assert(type(run) == "table")
+    local agent = draft:agent()
+    assert(agent)
+    local session = agent:get_session()
+    local leaf_id = session.leaf_id
+    function session:leaf_id()
+      if #self:messages() > 0 then error("store offline after acceptance") end
+      return leaf_id(self)
+    end
+    local finished = vim.wait(1000, function() return run:is_done() end)
+    session.leaf_id = leaf_id
+    assert(finished)
+    assert.matches("store offline after acceptance", assert(assert(run:result()).error).message)
+    assert.are.equal("first", assert(session:messages()[1]).content)
+    assert.is_false(agent:is_destroyed())
+    assert.are.equal(agent, draft:agent())
+    assert.are.equal(agent, applet:agents()[1])
+    assert.are.equal("", draft:get_input())
+  end)
+
   it("rolls back a failed Agent bind without consuming draft resources", function()
     setup(fake_model.new({ {
       result = fake_model.assistant({ { type = "text", text = "created" } }),

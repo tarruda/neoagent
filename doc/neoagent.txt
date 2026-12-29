@@ -5,42 +5,48 @@ CONTENTS                                                   *neoagent-contents*
 
 1. Introduction                                        |neoagent-introduction|
 2. Setup                                                      |neoagent-setup|
-   Built-in providers                            |neoagent-built-in-providers|
-   Agents and Applets                                        |neoagent-agents|
-   Workspace trust                                  |neoagent-workspace-trust|
-   Sandboxing                                               |neoagent-sandbox|
-   AGENTS.md and skills                               |neoagent-context-files|
-   Provider runtimes and services                 |neoagent-provider-services|
-   HTTP recording                                         |neoagent-recording|
-   Lua profiling                                          |neoagent-profiling|
-   Workspace settings                            |neoagent-workspace-settings|
 3. Commands                                                |neoagent-commands|
-4. UI                                                            |neoagent-ui|
-   Renderers                                              |neoagent-renderers|
-5. Core APIs                                               |neoagent-core-api|
-   Local subprocesses                                    |neoagent-subprocess|
-   Retained processes                              |neoagent-process-sessions|
-6. Tools and sessions                                   |neoagent-composition|
-   Web search                                           |neoagent-web-search|
+4. Using the UI                                                  |neoagent-ui|
+5. Profiles and drafts                                       |neoagent-agents|
+   Workspace settings                            |neoagent-workspace-settings|
+   Common defaults                                         |neoagent-defaults|
+6. Providers and login                           |neoagent-built-in-providers|
+7. Provider configuration                           |neoagent-provider-config|
+   Image uploads                                            |neoagent-uploads|
+   llama.cpp router                                           |neoagent-llama|
+8. Workspace trust                                  |neoagent-workspace-trust|
+   AGENTS.md and skills                               |neoagent-context-files|
+9. Sandboxing                                               |neoagent-sandbox|
+10. Tools                                               |neoagent-composition|
+   Web search                                            |neoagent-web-search|
+   Tool execution and limits                         |neoagent-tool-execution|
+11. Sessions and storage                                   |neoagent-sessions|
    Context compaction                                    |neoagent-compaction|
+12. Agent and Applet APIs                                 |neoagent-agent-api|
+   Renderers                                              |neoagent-renderers|
+13. Model and Loop APIs                                    |neoagent-core-api|
+   Chat adapters                                               |neoagent-chat|
+14. Provider runtimes and services                |neoagent-provider-services|
+15. Local subprocesses                                   |neoagent-subprocess|
+   Retained processes                              |neoagent-process-sessions|
+16. HTTP recording                                        |neoagent-recording|
+   Lua profiling                                          |neoagent-profiling|
 
 ===============================================================================
 1. INTRODUCTION                                        *neoagent-introduction*
 
-Neoagent provides streamed Models, cancellable Runs, and a plain Agent Loop.
-The plugin adds optional tools, persistence, provider management, and a
-floating UI.
+Neoagent runs conversations and coding agents in Neovim. You can also use
+the Lua APIs without opening the UI. See |neoagent-agent-api| for an Agent
+with tools or |neoagent-core-api| for a model and a conversation loop.
 
-Requires Neovim 0.10+, curl 7.76+, `rg`, and `fd`. Codex's `view_image`
-requires ImageMagick's `magick`. Check the active Profile's dependencies with: >
-
-  :checkhealth neoagent
+Requires Neovim 0.10+, curl 7.76+, `rg` and `fd`. Codex's `view_image` also
+needs ImageMagick's `magick`. Run `:checkhealth neoagent` to check your setup.
 
 ===============================================================================
 2. SETUP                                                      *neoagent-setup*
 
-A minimal setup selects a model. Neoagent installs no global mappings: >lua
-
+Select a model in your Neovim config. Neoagent installs no global mappings:
+>lua
   require("neoagent").setup({
     default_model = {
       provider = "openai",
@@ -50,28 +56,182 @@ A minimal setup selects a model. Neoagent installs no global mappings: >lua
 
   vim.keymap.set("n", "<leader>a", "<Plug>(NeoagentToggle)")
 <
-For a local OpenAI-compatible endpoint: >lua
+
+Set `OPENAI_API_KEY` before starting Neovim or open `:NeoagentProvider`,
+select OpenAI and choose Log in. For ChatGPT subscription access use provider
+`openai-codex` and log in there. See |neoagent-built-in-providers|.
+
+Open `:Neoagent`, type a prompt and press Enter. `:NeoagentModel` changes
+models. `:NeoagentCycle` switches conversations or starts a new one. Closing
+the UI leaves the agent running; `:NeoagentStop` cancels the current run.
+
+Review |neoagent-workspace-trust| and |neoagent-sandbox| before granting
+access to a project. See |neoagent-defaults| for common settings and
+|neoagent-provider-config| for local endpoints.
+
+===============================================================================
+3. COMMANDS                                                *neoagent-commands*
+
+  :Neoagent                       Toggle the UI.
+  :NeoagentCycle                  Switch agents or start a draft.
+  :NeoagentResume [path]          Resume a session with its original profile.
+  :NeoagentCopySession            Copy a session to a chosen profile.
+  :NeoagentStop                   Cancel the active run.
+  :NeoagentProfile start|stop     Profile Lua; see |neoagent-profiling|.
+  :NeoagentModel [provider/model] Select a model or open the selector.
+  :NeoagentThinking [level]       Set or cycle the thinking level.
+  :NeoagentPosition [position]    Set or select the UI position.
+  :NeoagentTranscriptStyle style  Select the `pi` or `codex` renderer.
+  :NeoagentProvider [op [args]]   Toggle the Provider Shell or run an action.
+  :NeoagentProvider!              Cancel the active provider operation or login.
+  :NeoagentCompact [instructions] Compact the active branch.
+  :NeoagentBranch [entry-id]      Move to an entry or select a branch point.
+  :NeoagentFork [entry-id]        Fork before a user message or select one.
+  :NeoagentToggleSandbox          Toggle sandbox execution for Pi or Codex.
+  :NeoagentSandboxInfo            Show sandbox status and capabilities.
+
+Map `<Plug>(NeoagentToggle)` to toggle the UI and `<Plug>(NeoagentCycle)`
+to open the switcher.
+
+Type to fuzzy-match labels and details. Move with `<C-j>`/`<C-k>`,
+`<C-n>`/`<C-p>` or arrows. Enter selects; `<C-c>` closes. In Normal mode
+you can also use `q`, `<Esc>` or `:q`.
+
+Resume searches configured and active workspace storage. It reuses a live
+agent or reopens the recorded workspace and profile. A missing or unknown
+profile prevents resume.
+
+Fork restores the chosen user message to the input. Copy keeps the whole
+tree under the selected profile. Both open a new agent and keep the original.
+If opening fails after creation, use the reported path with `:NeoagentResume`.
+
+===============================================================================
+4. USING THE UI                                                  *neoagent-ui*
+
+Search, move, select and yank within the visible transcript. Redraws pause
+when an interaction needs stable text. Each compaction starts a new segment.
+Browse with First, Previous, Next and Latest above the transcript. Browsing
+keeps the draft and run active. Opening, changing branches or submitting
+returns to the latest segment.
+
+Submissions during a run queue as steering after the current response and
+tool calls. Interrupting restores queued input. Set `ui.completion = false`
+to disable filename completion in Insert mode.
+
+`<C-g>?` opens the current mapping reference. Configure `ui.mappings` with a
+lhs string, list of lhs strings, or `false` for each key:
+
+  Key                    Default             Action
+  help                   <C-g>?              Show mappings.
+  submit                 <CR>                Submit or accept completion.
+  complete               <Tab>               Complete filenames.
+  interrupt              <C-c>               Clear input; if empty, stop.
+  close_input            <Esc><Esc>          Hide from input Normal mode.
+  close_empty            <C-d>               Hide when input is empty.
+  card_details           <CR>                Expand card details.
+  card_raw               r                   Toggle raw Markdown details.
+  card_follow            <A-f>               Toggle following in details.
+  card_center            zz                  Center the expanded card.
+  card_previous          <A-k>, <C-Up>        Previous card.
+  card_next              <A-j>, <C-Down>      Next card or input.
+  focus_input            <C-w>j              Focus input.
+  focus_transcript       <C-w>k              Focus transcript.
+  provider_previous      <C-k>               Previous provider.
+  provider_next          <C-j>               Next provider.
+  menu_previous          K                   Previous action.
+  menu_next              J                   Next action.
+  cycle_thinking         <S-Tab>             Cycle thinking levels.
+  agents                 <A-n>               Switch agent or draft.
+  select_model           <A-m>               Select a model.
+  resume_session         <A-r>               Resume a session.
+  history_previous       <Up>, <C-k>         Older input.
+  history_next           <Down>              Newer input.
+  select_history         <C-r>               Select from history.
+  dequeue_steering       <A-Up>               Restore queued steering.
+  toggle_provider_shell  <A-p>               Toggle Provider Shell.
+  provider_close         q                   Hide Provider Shell.
+  close                  q                   Hide Agent UI.
+
+`<C-c>` closes details and the Provider Shell, or cancels an active prompt.
+Dialog actions use `<CR>` or displayed shortcuts. Sandbox escalation requests
+default to denial.
+
+`ui.position` accepts `auto`, `left`, `right`, `top`, `bottom`, or `center`.
+Width and height accept a fraction in `(0, 1]`, an integer greater than one,
+or nil for the layout default. Provider Shell position accepts every value
+except `auto` and uses the same dimension rules.
+
+`ui.show_thinking = false` hides reasoning but keeps it in the session.
+`ui.wrap_cards = true` soft-wraps complete card lines.
+
+The bundled renderers display PNG attachments with the Kitty graphics
+protocol. Tmux 3.3 or newer must enable pass-through for every pane that can
+host Neoagent: >tmux
+
+  set -g allow-passthrough all
+<
+
+By default, `ui.images.display = "always"` shows images in the transcript
+and card details. Use `"expanded"` for details only, or `ui.images = false`
+to disable images. Unsupported images and terminals fall back to text.
+Run `:checkhealth neoagent` to check image support.
+
+===============================================================================
+5. PROFILES AND DRAFTS                                       *neoagent-agents*
+
+Choose `profile = "pi"`, `"codex"` or `"chat"` to pin a profile:
+
+  pi      Default coding tools and prompt.
+  codex   Coding tools for `openai-responses` and `openai-codex-responses`.
+  chat    No tools. Project instructions require explicit opt-in.
+
+An explicit `tools` list replaces either coding preset. Chat rejects a
+nonempty list. See |neoagent-composition|.
+
+Automatic drafts select Codex for `openai`, `openai-codex` and `deepseek`,
+and Pi otherwise. Override `default_profile` with an ID or a function taking
+a copied `{ provider, model }` (nil before selection). Returning nil selects Pi.
+Only automatic drafts follow model changes. Use `:NeoagentCopySession` to
+change an existing session's profile.
+
+Each workspace has a default draft. It keeps your input, model, thinking
+level and sandbox choices until the first accepted prompt binds an Agent.
+
+Drafts try saved preferences, `default_model`, then the first eligible model.
+Unavailable preferences produce a warning. Resumed sessions keep their model
+during login and discovery. If it remains unavailable, select another.
+
+Set `system_prompt` to a string or callback to replace the profile's base
+instructions. The callback receives the session, model, workspace, submitted
+prompt, tools, and discovered resources. Trusted resource context is retained.
+
+WORKSPACE SETTINGS                               *neoagent-workspace-settings*
+
+With persistence enabled, the first accepted message saves your choices:
+
+  Model      Shared across automatic drafts; per profile if pinned.
+  Thinking   Per profile. Models without thinking clear the preference.
+
+Resuming a session restores the active branch's choices. The workspace
+shares the UI position and the last 100 accepted inputs.
+
+Settings, sessions and input history live under
+`<persistence.directory>/<workspace-basename>-<workspace-sha256>/`. Relative
+paths resolve against the conversation's workspace, even after `:cd`.
+Invalid settings produce a warning with the path and leave defaults active.
+Set `persistence.workspace_settings = false` to use configured defaults
+and still save sessions and input history.
+
+`neoagent.workspace_settings.new({ directory = path, root = cwd })` exposes
+`metadata()`, `load()`, `merge(defaults)`, `write(settings)`, and
+`update(patch)`. Update merges keyed tables, replaces other values, and
+deletes `vim.NIL` keys.
+
+COMMON DEFAULTS                                            *neoagent-defaults*
+
+Selected `setup()` defaults (profile-specific settings may differ): >lua
 
   require("neoagent").setup({
-    providers = {
-      local_llama = {
-        api = "openai-completions",
-        base_url = "http://127.0.0.1:8080/v1",
-        models = {
-          coder = {
-            input = { "text" },
-            context_window = 131072,
-            max_output_tokens = 8192,
-          },
-        },
-      },
-    },
-    default_model = { provider = "local_llama", model = "coder" },
-  })
-<
-Common defaults are: >lua
-
-  {
     default_thinking_level = "medium",
     shell_timeout = false,
     web_search = false,
@@ -79,7 +239,7 @@ Common defaults are: >lua
     compaction = {
       strategy = "prefix", auto = true,
       reserve_tokens = 16384,
-      -- keep_recent_tokens defaults depend on the Profile.
+      -- keep_recent_tokens defaults depend on the profile.
     },
     -- sandbox.enabled defaults to true for Pi and Codex.
     persistence = {
@@ -95,141 +255,11 @@ Common defaults are: >lua
       provider_shell = { position = "center", width = 0.75, height = 0.75 },
       completion = true, border = "rounded",
     },
-  }
-<
-Set `tools`, `decorate_tool`, and `system_prompt` to customize coding behavior;
-see |neoagent-composition|. Sandbox, project resources, recording, and UI
-options are described in their sections below.
-
-Neoagent ignores `curlrc`. Set `HTTPS_PROXY`, `http_proxy`, or `NO_PROXY`
-in Neovim's environment to configure a proxy.
-
-Provider tables recursively override the built-in registry. Assign `false` to
-remove a provider, or set `default_registry = false` to use only configured
-providers. For a source-free provider, a table under `models[id]` adds or
-overrides that model. For a discovery-backed provider, it overrides the ID
-while the current catalog contains it. Add a static entry under
-`catalog.additions[id]` to keep that model selectable independently of
-discovery. This extends the provider's catalog and preserves its discovery
-source. `false` under `models[id]` removes the ID. A model may set `api` to
-override its provider's adapter.
-
-Use `catalog.additions` for unlisted models: >lua
-
-  providers = {
-    deepseek = {
-      catalog = {
-        additions = {
-          ["deepseek-v4-flash"] = {
-            input = { "text" },
-            context_window = 1000000,
-            max_output_tokens = 384000,
-            thinking = require("neoagent.model_efforts").openai_responses({
-              "off", "low", "high", "max",
-            }, { summary = false, encrypted = false }),
-          },
-        },
-      },
-    },
-  }
-<
-Additions survive discovery refreshes; remove them from config and restart to
-remove them. Their fields override discovery; `models[id]` takes precedence.
-Adapter names are `openai-completions`, `openai-responses`,
-`openai-codex-responses`, and `anthropic-messages`.
-
-`catalog.transform_model(model, ctx)` receives a config copy and secret-free
-context. Return modified or replacement config, or `false` to exclude the ID.
-Exact-ID overrides apply last. `neoagent.model_rules.compile(rules)` builds a
-transform from ordered patterns or predicates: >lua
-
-  local efforts = require("neoagent.model_efforts")
-  local transform = require("neoagent.model_rules").compile({
-    {
-      match = "^gpt%-5",
-      set = { input = { "text", "image" } },
-      apply = function(model)
-        model.thinking = efforts.openai_responses({ "low", "medium", "high" })
-        return model
-      end,
-    },
-  })
-  -- Assign transform to providers.openai.catalog.transform_model.
-<
-Rules run in order. `defaults` fills absent fields, `set` recursively overlays
-fields, and `apply(model, ctx)` handles derived values or returns `false`.
-`model_efforts` also provides Completions and Anthropic thinking constructors.
-
-Providers, models, and individual Model calls may set `request_opts` to a
-table or callback. The layers merge in that order across `url`, `headers`,
-`body`, and semantic `messages`. Header names are case-insensitive, maps merge
-recursively, and lists replace inherited lists.
-
-A callback receives
-`{ model, messages, system_prompt, tools, request_context, request }`. Request
-identity is copied: Agents supply `workspace`, `agent_id`, and `session_id`;
-drafts supply `workspace`. Direct constructors accept `request_context`;
-`stream()` can add fields but cannot change bound values. The chat helpers
-supply Session identity per call for unbound Models. Recording uses the same
-identity.
-
-Return `messages` to replace semantic content before modality adaptation and
-file preparation. `body.messages` and `body.input` are encoder-owned.
-Callbacks must avoid side effects: planning or credential changes can repeat
-preparation.
-
-A model's `thinking` table maps levels to request options. Levels are ordered
-`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, and `ultra`.
-Missing levels are unavailable; `false` removes an inherited level. Selecting
-a model starts at `default_thinking_level`, clamped to a supported value.
-
-`input` lists accepted message modalities: `"text"`, `"image"`, or both.
-Built-in adapters replace unsupported images in the request copy with a text
-placeholder. Sessions keep the original image block.
-
-The built-in `openai`, `openai-codex`, `deepseek`, and `anthropic` providers
-upload eligible images lazily by default and reuse provider file IDs. Set
-`file_uploads = false` to embed local bytes even when remote mappings exist:
->lua
-
-  require("neoagent").setup({
-    providers = {
-      ["openai-codex"] = { file_uploads = false },
-    },
   })
 <
 
-Uploads require supported native endpoints and PNG, JPEG, GIF, or WebP input.
-OpenAI Platform uses API-key Responses; Codex uses ChatGPT's file service with
-subscription Responses, including Lite. DeepSeek supports Completions,
-Responses, and Messages; Anthropic uses Messages and Files. OpenAI Completions
-and gateways embed images inline. Eligibility follows the Model's `input`
-capabilities.
-
-For Anthropic keys spanning workspaces, set
-`request_opts.headers["anthropic-workspace-id"]`; uploads and mappings use
-that workspace. Compatible models reuse uploads within a provider; providers
-keep independent mappings. OpenAI Platform and DeepSeek request 24-hour
-expiry. Codex checks availability on reuse; Anthropic files persist until
-deletion.
-
-Expired or missing files can be replaced before inference. Transient metadata
-checks retry within the preparation deadline; uploads and local-read failures
-return errors without inline fallback. File errors exclude credentials, signed
-URLs, raw transport text, and response bodies.
-
-Viewing a Session does not upload images. Preparation follows prompt
-acceptance and can be cancelled while editing the next prompt. Remote
-references reduce request bytes, not image token, count, or input-size limits.
-
-The Anthropic provider enables ephemeral prompt caching by default. Set its
-`prompt_caching = false` to disable automatically added cache controls.
-
-Set `system_prompt` to a string or callback to replace the Profile's base
-instructions. The callback receives the Session, Model, Workspace, submitted
-prompt, tools, and discovered resources. Trusted resource context is retained.
-
-BUILT-IN PROVIDERS                               *neoagent-built-in-providers*
+===============================================================================
+6. PROVIDERS AND LOGIN                           *neoagent-built-in-providers*
 
 The default provider IDs are:
 
@@ -259,222 +289,214 @@ Dismissing OAuth or device-code instructions leaves authorization running; use
 Credentials use `stdpath("state") .. "/neoagent/auth.json"` unless `auth.path`
 is set. Credential listings contain IDs and types only.
 
+The Provider Shell invokes the service's non-mutating `refresh` operation
+when opened or when the selected provider changes. Selecting another provider
+or closing the Shell cancels that automatic refresh. Explicit operations
+continue while the Shell is closed.
+
+Restricted management endpoints may reject an otherwise valid model
+credential. The provider remains usable and the Shell shows a warning. Z.AI
+management origins derive from `base_url` and can be overridden with
+`service_opts.management_url`.
+
 QwenCloud Token Plan requires its dedicated `sk-sp-...` key from the QwenCloud
 subscription dashboard. Supply the key through login or
-`QWENCLOUD_TOKEN_PLAN_API_KEY`. The built-in catalog includes chat Models shared
-by Individual and Team Edition. Add other Models for your plan under
+`QWENCLOUD_TOKEN_PLAN_API_KEY`. The built-in catalog includes chat models shared
+by Individual and Team Edition. Add other models for your plan under
 `providers["qwencloud-token-plan"].models`.
 
-Choose "Log in for usage" in the QwenCloud Token Plan Provider Shell to
-authorize quota reporting in your browser. "Refresh quotas" shows the Team
-balance when available, or checks for an Individual plan. It shows the weekly
-or monthly Credits window, the reset time when QwenCloud reports one, and any
-remaining add-on Credits. When QwenCloud reports only a percentage for a
-window, the shell shows the percentage remaining. The plan's Credits remain
-visible when add-on reporting is unavailable. The browser login and inference
-key are independent. The Shell hides cached quotas if browser authorization
-has expired. Choose "Log in for usage" again.
+Use "Log in for usage" to authorize quota reporting separately in your
+browser. "Refresh quotas" checks Team, then Individual. It shows remaining
+weekly or monthly credits (or a percentage), reset time and add-ons when
+available. Expired browser access hides cached quotas; log in again.
 
-Codex diagnostics default to `stdpath("state") .. "/neoagent/codex.log"`. They
-contain bounded transport metadata and exclude credentials, HTTP bodies, and
-conversation content. Configure or disable the sink under the provider: >lua
+Codex logs transport metadata to `stdpath("state") .. "/neoagent/codex.log"`.
+It excludes credentials, HTTP bodies and conversation content. Set
+`providers["openai-codex"].diagnostics` to `false` or `{ path = filename }`.
+
+The Codex adapter uses session identity for prompt-cache affinity and retains
+server routing state within a turn, including retries and automatic compaction.
+Routing state is discarded when the turn finishes or is cancelled.
+
+===============================================================================
+7. PROVIDER CONFIGURATION                           *neoagent-provider-config*
+
+For a local OpenAI-compatible endpoint: >lua
+
+  require("neoagent").setup({
+    providers = {
+      local_llama = {
+        api = "openai-completions",
+        base_url = "http://127.0.0.1:8080/v1",
+        models = {
+          coder = {
+            input = { "text" },
+            context_window = 131072,
+            max_output_tokens = 8192,
+          },
+        },
+      },
+    },
+    default_model = { provider = "local_llama", model = "coder" },
+  })
+<
+
+Neoagent ignores `curlrc`. Set `HTTPS_PROXY`, `http_proxy`, or `NO_PROXY`
+in Neovim's environment to configure a proxy.
+
+Provider tables override built-ins recursively. Set a provider to `false`
+to remove it, or `default_registry = false` to start from an empty registry.
+
+  models[id]             Add or override a static model. With discovery,
+                         override only while the ID exists. `false` hides it.
+  catalog.additions[id]  Keep an ID even after discovery refreshes. Overrides
+                         discovery but yields to `models[id]`.
+
+For example, add an unlisted model without replacing discovery: >lua
+
+  require("neoagent").setup({
+    providers = {
+      deepseek = {
+        catalog = {
+          additions = { ["deepseek-v4-flash"] = { input = { "text" } } },
+        },
+      },
+    },
+  })
+<
+A model can override the provider's `api`: `openai-completions`,
+`openai-responses`, `openai-codex-responses` or `anthropic-messages`.
+
+`catalog.transform_model(model, ctx)` receives a config copy and secret-free
+context. Return modified or replacement config, or `false` to exclude the ID.
+Exact-ID overrides apply last. `neoagent.model_rules.compile(rules)` builds a
+transform from ordered patterns or predicates: >lua
+
+  local efforts = require("neoagent.model_efforts")
+  local transform = require("neoagent.model_rules").compile({
+    {
+      match = "^gpt%-5",
+      set = { input = { "text", "image" } },
+      apply = function(model)
+        model.thinking = efforts.openai_responses({ "low", "medium", "high" })
+        return model
+      end,
+    },
+  })
+  -- Assign transform to providers.openai.catalog.transform_model.
+<
+Rules run in order. `defaults` fills absent fields, `set` recursively overlays
+fields, and `apply(model, ctx)` handles derived values or returns `false`.
+`model_efforts` also provides Completions and Anthropic thinking constructors.
+
+Providers, models and individual calls may set `request_opts` to a
+table or callback. The layers merge in that order across `url`, `headers`,
+`body`, and semantic `messages`. Header names are case-insensitive, maps merge
+recursively, and lists replace inherited lists.
+
+A callback receives
+`{ model, messages, system_prompt, tools, request_context, request }`. Request
+identity is copied: Agents supply `workspace`, `agent_id`, and `session_id`;
+drafts supply `workspace`. Direct constructors accept `request_context`;
+`stream()` can add fields but cannot change bound values. The chat helpers
+supply session identity per call for unbound models. Recording uses the same
+identity.
+
+Return `messages` to replace semantic content before modality adaptation and
+file preparation. `body.messages` and `body.input` are encoder-owned.
+Callbacks must avoid side effects: planning or credential changes can repeat
+preparation.
+
+A model's `thinking` table maps levels to request options. Levels are ordered
+`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, and `ultra`.
+Missing levels are unavailable; `false` removes an inherited level. Selecting
+a model starts at `default_thinking_level`, clamped to a supported value.
+
+The Anthropic provider enables ephemeral prompt caching by default. Set its
+`prompt_caching = false` to disable automatically added cache controls.
+
+IMAGE UPLOADS                                               *neoagent-uploads*
+
+`input` lists accepted message modalities: `"text"`, `"image"`, or both.
+Built-in adapters replace unsupported images in the request copy with a text
+placeholder. Sessions keep the original image block.
+
+The built-in `openai`, `openai-codex`, `deepseek`, and `anthropic` providers
+upload eligible images lazily by default and reuse provider file IDs. Set
+`file_uploads = false` to embed local bytes even when remote mappings exist:
+>lua
+
+  require("neoagent").setup({
+    providers = {
+      ["openai-codex"] = { file_uploads = false },
+    },
+  })
+<
+
+Uploads require supported native endpoints and PNG, JPEG, GIF, or WebP input.
+OpenAI Platform uses API-key Responses; Codex uses ChatGPT's file service with
+subscription Responses, including Lite. DeepSeek supports Completions,
+Responses, and Messages; Anthropic uses Messages and Files. OpenAI Completions
+and gateways embed images inline. Eligibility follows the model's `input`
+capabilities.
+
+For Anthropic keys spanning workspaces, set
+`request_opts.headers["anthropic-workspace-id"]`; uploads and mappings use
+that workspace. Compatible models reuse uploads within a provider; providers
+keep independent mappings. OpenAI Platform and DeepSeek request 24-hour
+expiry. Codex checks availability on reuse; Anthropic files persist until
+deletion.
+
+Expired or missing files can be replaced before inference. Transient metadata
+checks retry within the preparation deadline; uploads and local-read failures
+return errors without inline fallback. File errors exclude credentials, signed
+URLs, raw transport text, and response bodies.
+
+Viewing a session does not upload images. Preparation follows prompt
+acceptance and can be cancelled while editing the next prompt. Remote
+references reduce request bytes, not image token, count, or input-size limits.
+
+LLAMA.CPP ROUTER                                              *neoagent-llama*
+
+llama.cpp model definitions can include a Hugging Face source, load
+parameters, and explicit thinking request layers: >lua
 
   providers = {
-    ["openai-codex"] = {
-      diagnostics = false,
-      -- diagnostics = { path = "/private/path/codex.log" },
+    ["llama.cpp"] = {
+      catalog = {
+        additions = {
+          qwen = {
+            hf_repo = "ggml-org/Qwen3.5-0.8B-GGUF",
+            quantization = "Q4_0",
+            load = { ctx_size = 32768, gpu_layers = 99 },
+            context_window = 32768,
+            max_output_tokens = 8192,
+            thinking = {
+              off = {
+                body = { chat_template_kwargs = { enable_thinking = false } },
+              },
+              high = {
+                body = { chat_template_kwargs = {
+                  enable_thinking = true,
+                  reasoning_effort = "high",
+                } },
+              },
+            },
+          },
+        },
+      },
     },
   }
 <
 
-The Codex adapter uses Session identity for prompt-cache affinity and retains
-server routing state within a turn, including retries and automatic compaction.
-Routing state is discarded when the turn finishes or is cancelled.
+Catalog additions remain selectable independently of the router inventory.
+Their IDs define loadable models and alias their Hugging Face router IDs.
+`models[id]` may override a router-reported model without keeping it in the
+catalog. `service_opts` may set `wait_timeout_ms`, `download_timeout_ms`, and
+`poll_interval_ms`.
 
-AGENTS AND APPLETS                                           *neoagent-agents*
-
-`setup(opts)` registers Pi, Chat, and Codex Profiles. Pi and Codex supply their
-respective prompts and coding Tools; see |neoagent-composition|. An explicit
-`tools` list replaces a coding preset. Chat rejects nonempty Tool lists and
-loads project instructions only when explicitly enabled.
-
-Pi is the default; exact provider IDs `openai`, `openai-codex`, and `deepseek`
-select Codex.
-Set `profile = "pi"` (or another bundled ID) to pin the composition. Configure
-`default_profile` as an ID or a callback receiving a copied
-`{ provider, model }` selection; nil input means no selected Model, and a nil
-result selects Pi. For example: >lua
-
-  default_profile = function(selection)
-    return selection and selection.provider == "openai" and "codex" or "pi"
-  end
-<
-Codex accepts `openai-responses` and `openai-codex-responses` Models. Automatic
-drafts follow Model changes; explicit drafts, Agents, resumed Sessions, and
-same-Profile forks retain their Profile. Use a copy to change a bound Session's
-Profile.
-
-`:Neoagent` opens the default draft for the current Workspace. Drafts retain
-Model, thinking, sandbox, and input choices until the first accepted message
-creates an Agent. `:NeoagentCycle` lists drafts and live Agents. Closing the UI
-leaves the Agent running.
-
-A draft selects its Model from Workspace preferences, configured
-`default_model`, or the first eligible Model. Explicit drafts prefer
-Profile-specific settings; see |neoagent-workspace-settings|. Unavailable
-saved Models are skipped with a diagnostic; API construction failures are
-reported.
-
-A resumed Session keeps its saved Model while the provider needs a login or
-its catalog is loading. If the saved Model is still missing after discovery,
-select another Model before sending a new message.
-
-The top-level Applet supports: >lua
-
-  applet:toggle()
-  applet:open()
-  applet:close()
-  applet:show_agents()
-  applet:new(profile_id)
-  applet:draft(profile_id[, workspace])
-  applet:retained_draft(profile_id[, workspace])
-  applet:get_draft_options([draft])
-  applet:update_draft_options(patch[, draft])
-  applet:resume([path])
-  applet:fork([entry_id[, position]])
-  applet:select_fork()
-  applet:copy_session()
-  applet:agents()
-  applet:active_agent()
-  applet:default_agent()
-  applet:select(agent_or_id)
-  applet:destroy_agent(agent_or_id)
-  applet:foreground_applet()
-  applet:toggle_provider_shell()
-  applet:set_provider_shell(open)
-  applet:provider_shell_open()
-  applet:provider_shell()
-  applet:destroy()
-<
-
-`get_draft_options()` returns explicit draft overrides. Inherited preferences
-and defaults are not included. `update_draft_options()` accepts a configuration
-patch and returns the accepted overrides; failed changes preserve the draft.
-Both methods use the selected draft when the argument is omitted.
-
-`require("neoagent").default()` returns the active or last foreground Agent
-and may return nil before work begins. `require("neoagent").applet()` returns
-the command-facing Applet. `applet:fork()` returns a cancellable Run whose
-success contains `{ ok = true, agent, input? }`; validation can return
-`nil, error` before starting. Session-copy selectors manage these Runs for
-their caller. Destroying the Applet cancels pending derivations. Calling
-`setup()` again replaces an idle composition; active Agent or authentication
-work blocks replacement.
-
-`new(opts[, runtime])` constructs an independent Agent immediately.
-An explicitly supplied `opts.default_model` takes precedence over Workspace
-preferences and must be compatible with the selected Profile. In `setup()`,
-`default_model` remains a fallback hint for drafts.
-`runtime.session` and `runtime.workspace` bind caller-supplied values;
-`runtime.runtimes` can supply shared provider runtimes: >lua
-
-  local neoagent = require("neoagent")
-  local session = require("neoagent.session").new()
-  local review = neoagent.new({
-    name = "Review",
-    tools = require("neoagent.tools").read_only(),
-    persistence = { enabled = false },
-    system_prompt = "Review this project.",
-  }, {
-    session = session,
-    workspace = vim.fn.getcwd(),
-  })
-<
-
-Agent methods include: >lua
-
-  agent:id()
-  agent:profile_id()
-  agent:label()
-  agent:applet()
-  agent:activity()
-  agent:summary()
-  agent:subscribe_activity(callback)
-  agent:presenter()
-  agent:dialogs()
-  agent:prepare()
-  agent:send(text)
-  agent:steer(text)
-  agent:dequeue_steering()
-  agent:compact([instructions])
-  agent:stop()
-  agent:branch(entry_id)
-  agent:select_branch([callback])
-  agent:navigate_transcript(direction)
-  agent:select_model([callback])
-  agent:set_model(provider, model)
-  agent:available_thinking_levels()
-  agent:get_thinking_level()
-  agent:set_thinking_level(level)
-  agent:cycle_thinking_level()
-  agent:set_ui_position(position)
-  agent:subscribe(callback)
-  agent:snapshot()
-  agent:get_session()
-  agent:get_model()
-  agent:get_model_selection()
-  agent:get_workspace()
-  agent:get_process_sessions()
-  agent:get_toolset()
-  agent:set_toolset(toolset)
-  agent:config()
-  agent:is_running()
-  agent:destroy()
-<
-
-Each Agent has fixed Profile, Session, and Workspace identity. `send()` starts
-a turn while idle and queues steering while busy. `set_toolset()` replaces the
-Toolset between Runs and returns its previous value. Toolsets contain `tools`
-and optional `execute_tool`, `system_prompt` guidance,
-`execution_policy({ root, cwd })` facts, `process_placement(context, spec)`
-controller selection, and `sandbox` controls (`status`, optional `set_enabled`).
-Replacement changes these dependencies together; retained processes keep their
-authority. Without execution facts, prompts describe a supplied executor as
-external and direct execution as host.
-
-`destroy()` cancels work and releases owned resources. A destroyed Agent
-rejects new work; caller-owned provider runtimes remain available. Retained
-process sessions survive `stop()` and UI close. Configure their limits with
-`runtime.process_sessions`; see |neoagent-process-sessions|.
-
-`agent:subscribe(callback)` publishes `messages`, `context`, `event`,
-`submission_accepted`, and `finish` updates with increasing revisions.
-`snapshot()` supplies current state for a newly attached consumer.
-`submission_accepted` identifies the prompt that became durable.
-
-Snapshots and `messages` updates include `history`: optional starting entry
-`id`, one-based `position`, segment `total`, adjacent IDs `previous`/`next`,
-and the `latest` flag.
-
-A `messages` update with `reset = true` replaces the transcript, followed by
-any `events` and `result`. Snapshots and updates may include a positive
-`pending_message_ends` count: ignore queued transcript events until that many
-`message_end` publications have arrived.
-
-`agent:presenter()` serializes semantic selection, input, confirmation, and
-notice requests. `agent:dialogs()` exposes the Agent's dialog source for
-executor interactions. The bundled Agent Applet presents both; a headless
-Agent uses the fallback host presentation.
-
-`branch()` and `select_branch()` move inside the Agent's Session. New, resume,
-fork, and copy operations belong to the top-level Applet, which keeps one live
-claim for each Session ID.
-
-`navigate_transcript(direction)` selects `"first"`, `"previous"`, `"next"`, or
-`"latest"` history without moving the Session leaf. It returns `true` for a
-change, `false` at an endpoint, or `nil, error`; see |neoagent-ui|.
-
-WORKSPACE TRUST                                     *neoagent-workspace-trust*
+===============================================================================
+8. WORKSPACE TRUST                                  *neoagent-workspace-trust*
 
 Pi and Codex ask for trust before loading project resources or starting a
 tool-capable Run, including headless Agents. Chat also asks for trust when
@@ -484,7 +506,7 @@ replaces the bundled policy.
 The target is the canonical Git worktree root, or the canonical working
 directory outside Git. The prompt offers persistent trust, trust until Neovim
 exits, and cancel (`t`, `s`, and `q`). Cancelling restores the submitted text
-to the retained Profile draft.
+to the retained profile draft.
 
 Persistent decisions default to `stdpath("state") .. "/neoagent/trust.json"`.
 Remove a path from that file to revoke trust. Configure another path or
@@ -502,7 +524,43 @@ inject it through `neoagent.new(opts, { workspace_trust = policy })`.
 `policy:request(workspace)` reports trusted, scheduled, or active state, and
 `policy:attach(callbacks)` connects an interaction surface.
 
-SANDBOXING                                                  *neoagent-sandbox*
+AGENTS.MD AND SKILLS                                  *neoagent-context-files*
+
+Instruction discovery loads `stdpath("config") .. "/AGENTS.md"` and each project
+`AGENTS.md` from the Git root to the workspace. Outside Git, discovery starts
+at the workspace. Project files may be symbolic links when their resolved
+targets stay inside that root. Files enter the prompt from broadest to most
+specific. Explicitly configured global resources are not subject to the project
+boundary.
+
+Skills contain a `SKILL.md` with YAML `name` and `description`. Only metadata
+and paths enter the prompt; the model reads instructions as needed. Discovery
+requires a file-reading tool. Nearer project skills override same-name
+entries. Linked project skill directories are ignored.
+
+Resource defaults in `setup()`: >lua
+
+  require("neoagent").setup({
+    agent_instructions = {
+      global_files = { vim.fn.stdpath("config") .. "/AGENTS.md" },
+      project_filenames = { "AGENTS.md" },
+    },
+    skills = {
+      global_dirs = {
+        vim.fn.expand("~/.agents/skills"),
+        vim.fn.stdpath("config") .. "/neoagent/skills",
+      },
+      project_dirs = { ".agents/skills" },
+    },
+  })
+<
+Replace lists to change discovery; empty lists disable those locations.
+`agent_instructions = false` or `skills = false` disables that resource type.
+Both `neoagent.agent_instructions` and `neoagent.skills` expose
+`discover(opts)` and `format(resources)`.
+
+===============================================================================
+9. SANDBOXING                                               *neoagent-sandbox*
 
 Native sandboxing is experimental and enabled by default for Pi and Codex.
 Disable it with: >lua
@@ -517,7 +575,7 @@ keep their admitted authority. `:NeoagentSandboxInfo` reports support and
 errors. Failed activation blocks restricted calls. Restore support or
 explicitly disable sandboxing to permit host execution.
 
-The default profile grants read-only host access, writes within the Workspace
+The default profile grants read-only host access, writes within the workspace
 and shared temporary directory, read-only access to `.git`, restricted
 networking, and a small inherited environment. Override it with a table or
 callback: >lua
@@ -541,7 +599,7 @@ Filesystem access is `read`, `write`, or `deny`; paths are canonical and
 absolute. `network` is `restricted` or `enabled`. Lists replace their
 defaults. A profile callback returns a complete profile from a default-profile
 copy and admission context. `ctx.context` contains the workspace and execution
-environment; `ctx.call` describes a Tool call, or `ctx.process` a retained
+environment; `ctx.call` describes a tool call, or `ctx.process` a retained
 subprocess spec.
 
 `environment.clear = true` starts with an empty environment; `inherit` selects
@@ -552,7 +610,7 @@ editor connection variables and known or credential-like names (including key,
 token, secret, password, and credential segments). Explicit `inherit` or `set`
 entries opt these variables back in. The worker always removes `NVIM`,
 `NVIM_LISTEN_ADDRESS`, and its private bootstrap variable before running
-Tools.
+tools.
 
 Neovim and Neoagent's installation files must remain readable under the
 profile. A conflicting denial blocks execution; narrow it or move the
@@ -593,7 +651,7 @@ sleep and hibernation do not. Never delete the inventory or registry state to
 bypass uncertain cleanup.
 
 `read_agent_documentation`, `update_plan`, and `web_search` run in the parent
-even when sandboxing is unavailable. Grant a custom Tool parent execution with
+even when sandboxing is unavailable. Grant a custom tool parent execution with
 `sandbox.parent_tools`: >lua
 
   local inspect = {
@@ -610,8 +668,8 @@ even when sandboxing is unavailable. Grant a custom Tool parent execution with
     sandbox = { enabled = true, parent_tools = { inspect } },
   })
 <
-The grant matches the configured Tool's name and implementation function and
-gives it full host authority. Other custom Tools are blocked in restricted
+The grant matches the configured tool's name and implementation function and
+gives it full host authority. Other custom tools are blocked in restricted
 mode.
 
 Codex `exec_command` accepts native approval fields: >json
@@ -624,8 +682,8 @@ Codex `exec_command` accepts native approval fields: >json
   }
 <
 `use_default` is the default. `prefix_rule` suggests an editable literal prefix
-for the current Session; compound or dynamic syntax always prompts. Custom
-Tools cannot inherit approvals by sharing a command Tool's name.
+for the current session; compound or dynamic syntax always prompts. Custom
+tools cannot inherit approvals by sharing a command tool's name.
 
 A proven filesystem preflight denial can prompt for host execution. Calls that
 may have started or published partial effects are never automatically replayed
@@ -634,453 +692,577 @@ on the host. Inspect partial effects before adjusting policy and retrying.
 Custom compositions can use
 `require("neoagent.sandbox.composition").compose(toolset, settings, opts)`. It
 returns a toolset, activation status, and dialog broker. Unavailable isolation
-blocks restricted calls while parent Tools remain available. Use
+blocks restricted calls while parent tools remain available. Use
 `.switchable()` for runtime changes; its fourth return value controls the
 sandbox state.
 
-AGENTS.MD AND SKILLS                                  *neoagent-context-files*
+===============================================================================
+10. TOOLS                                               *neoagent-composition*
 
-Instruction discovery loads `stdpath("config") .. "/AGENTS.md"` and each project
-`AGENTS.md` from the Git root to the Workspace. Outside Git, discovery starts
-at the Workspace. Project files may be symbolic links when their resolved
-targets stay inside that root. Files enter the prompt from broadest to most
-specific. Explicitly configured global resources are not subject to the project
-boundary.
+A tool is `{ name, description, input_schema, execute }`. Construct individual
+bundled tools with, for example, `require("neoagent.tools.read_file").new()`.
+`execute(arguments, ctx)` is async and returns its final
+`{ content = { ... }, isError?, details? }`. Content blocks contain UTF-8 text
+or local image references:
+`{ type = "image", file_id = sha256, mime_type = "image/png", bytes = byte_count, filename = "sample.png" }`.
+`filename` and `detail` (`high` or `original`) are optional metadata.
+Transient image updates sent through `ctx.on_update` require stable `id` and
+changing `revision` values; these fields are removed from persisted image blocks.
 
-Skills contain a `SKILL.md` with YAML `name` and `description`. Only metadata
-and paths enter the prompt; the Model reads instructions as needed. Discovery
-requires a file-reading Tool. Nearer project skills override same-name
-entries. Linked project skill directories are ignored.
+Tools that retain resources through result publication register
+`ctx.on_result({ finish = finish, recover = recover })`:
 
-Resource configuration defaults are: >lua
+  finish(message?)   Called once after storage accepts the result, or with nil
+                     on abandonment. Commit or dispose resources here.
+  recover(error)     Optional failure result for execution or result-validation
+                     errors, before abandonment; not called for cancellation.
 
-  agent_instructions = {
-    global_files = { vim.fn.stdpath("config") .. "/AGENTS.md" },
-    project_filenames = { "AGENTS.md" },
-  },
-  skills = {
-    global_dirs = {
-      vim.fn.expand("~/.agents/skills"),
-      vim.fn.stdpath("config") .. "/neoagent/skills",
-    },
-    project_dirs = { ".agents/skills" },
-  },
-<
-Replace lists to change discovery; empty lists disable those locations.
-`agent_instructions = false` or `skills = false` disables that resource type.
-Both `neoagent.agent_instructions` and `neoagent.skills` expose
-`discover(opts)` and `format(resources)`.
+Both functions are synchronous. Later cancellation or presentation failure
+does not undo accepted storage. Custom executors must forward this registration
+and preserve model-visible references and output. Process tools acknowledge
+their ID and output separately; omitted output remains available for polling.
 
-PROVIDER RUNTIMES AND SERVICES                    *neoagent-provider-services*
+`read_file` stores image bytes in the session before returning a reference.
+Changing the original file leaves the attachment intact. Custom tools call
+`ctx.context.files.put(bytes)` asynchronously and use the returned
+`{ file_id, bytes }` in the image block. Fail the tool if storage fails.
 
-The interactive composition shares provider runtimes. Direct Agents can reuse
-them through `runtime.runtimes`. Each provides Authentication, a ModelCatalog,
-and optional management Services.
+`max_image_output_bytes` defaults to 3.375 MiB (4.5 MiB in base64) and
+cannot exceed 8 MiB. Model endpoints may impose lower limits. If ImageMagick
+is available, `read_file` recompresses oversized images as JPEG.
 
-A ModelCatalog owns the provider's selectable inventory. Its API is: >lua
+Use `decorate_tool(execute)` in Agent configuration. Call the supplied
+executor to apply approvals, sandboxing and retained process limits: >lua
 
-  catalog:start()
-  catalog:snapshot()
-  catalog:discoveries()
-  catalog:subscribe(function(snapshot) ... end)
-  catalog:refresh({ force = true })
-  catalog:publish_discoveries(models[, opts])
-  catalog:destroy()
+  decorate_tool = function(execute)
+    return function(tool, arguments, ctx)
+      vim.notify("Running " .. tool.name)
+      return execute(tool, arguments, ctx)
+    end
+  end
 <
 
-`snapshot()` returns a copy of the model map with revision, source, freshness,
-refresh, and persistence status. Subscribers receive the current snapshot
-immediately. Catalog updates leave already resolved Models unchanged.
+Toolsets, the Loop, `chat.run()` and `chat.continue()` accept
+`execute_tool(tool, arguments, ctx)`.
+The executor receives copies of the tool definition and validated arguments.
+Use `agent:set_toolset()` to replace the execution policy.
 
-`catalog.discover(ctx)` returns a cancellable Run. A successful result
-contains `models` and may contain ETag or Last-Modified validator data; an
-unchanged result preserves the current discoveries. A failed or empty
-effective inventory preserves the published snapshot.
+`details` is tool-owned JSON data. Executors may add an `execution` JSON
+object; both are retained in session messages. Sandbox policy owns
+`execution.sandbox`. `cleanup_failed` reports a cleanup error;
+`cleanup_unobserved` means cancellation stopped the wait while cleanup
+continued independently. `cleanup_kind` classifies that cleanup outcome
+separately from the operation's `kind`. Neither changes a completed tool's
+success or failure. `cleanup_notice` is the one-based index of the explanation
+in `content`, displayed alongside the tool's ordinary preview and sent to the
+model. The content block owns the notice text.
 
-A discovery source declares stable cache identity: >lua
+Optional tool fields are:
 
-  catalog = {
-    source_id = "example-models",
-    source_revision = 1,
-    account_scoped = true,
-    ttl_ms = 14 * 24 * 60 * 60 * 1000,
-    source_options = function(provider)
-      return {
-        management_url = provider.service_opts.management_url,
-      }
-    end,
-    discover = discover_models,
-  }
+  capabilities.read_files   Enable skill discovery for this toolset.
+  on_messages(messages, ctx)
+                            Derive state from the active conversation.
+  on_message(message, ctx)   With `on_messages`, consume accepted appends one
+                            message at a time. `on_messages` then restores
+                            state on first use, branch changes, or hook failure.
+                            Unchanged snapshots do not invoke message hooks.
+  render(opts)              Return semantic presentation data.
+  prompt_snippet            Short description for the Pi system prompt.
+  prompt_guidelines         Instruction strings for the Pi system prompt.
+  text_input                `{ parameter, grammar }` freeform representation.
+  input_schema_for_model(model)
+                            Return a schema from copied model identity,
+                            input modalities, and image-detail capability.
+
+Bundled presets are: >lua
+
+  require("neoagent.tools").coding()
+  require("neoagent.tools").codex()
+  require("neoagent.tools").read_only()
+  require("neoagent.tools").update_plan()
+  require("neoagent.tools").all()
 <
 
-Increase `source_revision` when changed discovery semantics make an existing
-cache unsafe. `source_options` returns JSON-safe provider options that affect
-discovery. Account-scoped sources use a hashed Authentication identity and
-perform live discovery when no safe identity is available.
+`coding()` provides Pi's `read`, a command tool, `edit`, and `write`;
+`codex()` provides `exec_command`, `write_stdin`, `apply_patch`, and `view_image`.
+The optional `update_plan` derives state from successful calls on the active
+session path.
+Filesystem search and Neoagent documentation tools remain available through
+individual constructors and `all()`.
 
-Catalogs are cached under `stdpath("state") .. "/neoagent/provider/state"`,
-independently of Session persistence. `catalog.ttl_ms` sets freshness; expired
-catalogs refresh automatically and retain their snapshot on transient failure.
+WEB SEARCH                                               *neoagent-web-search*
 
-A Provider Service supplies management status and provider-scoped operations:
->lua
+To enable web search on profiles that allow tools: >lua
 
-  {
-    id = "example",
-    name = "Example",
-    state = function(ctx) ... end,
-    operations = {
-      refresh = {
-        label = "Refresh",
-        run = function(ctx) ... end,
-      },
-    },
-  }
+  require("neoagent").setup({ web_search = {} })
 <
 
-Optional members are `wrap_model(model)`, `subscribe(listener)`,
-`on_event(event)`, and `destroy()`. A wrapped Model must satisfy the normal
-Model contract. Operations receive provider configuration, raw arguments,
-authentication resolution, and interaction helpers for selection, input,
-confirmation, progress, and notification. They return cancellable Runs and may
-return a document artifact for Neoagent to open.
+Search is off by default, even in `all()`. An explicit
+`require("neoagent.tools").web_search(options)` in a tool list takes
+precedence over the setup option.
 
-Non-mutating operations may run with model, compaction, and catalog work.
-Mutating operations require exclusive use of their Service. Login and logout
-coordinate all Services sharing the Authentication method.
+`backend` defaults to `"auto"` and follows the selected inference provider:
 
-`neoagent.provider_state.new(snapshot)` creates a semantic dashboard channel.
-Snapshots may contain `status`, `field`, `progress`, `limit`, `list`, and
-`activity` blocks. A `field.level` may be `info`, `success`, `warn`, `error`,
-or `muted`.
+  Provider          Backend    Search API
+  openai-codex      codex      ChatGPT subscription (Codex alpha API)
+  openai            openai     Metered Responses web search on supported models
+  all others        deepseek   Metered DeepSeek Search API
 
-The Provider Shell invokes the Service's non-mutating `refresh` operation
-when opened or when the selected provider changes. Selecting another provider
-or closing the Shell cancels that automatic refresh. Explicit operations
-continue while the Shell is closed.
+Search uses the backend's credentials (|neoagent-built-in-providers|) and
+never retries on another backend. To use DeepSeek with any model, including
+one behind an OpenAI gateway, set `web_search = { backend = "deepseek" }`.
 
-The Provider Shell API is: >lua
+The `"codex"` and `"openai"` backends require inference with the matching
+provider, endpoint, model ID and account. OpenAI requires
+`https://api.openai.com/v1` and bills search to the same organization and
+project as inference. Configure `OpenAI-Organization` and `OpenAI-Project`
+in `providers.openai.request_opts.headers`. The tool result's `usage` includes
+reported search tokens even if OpenAI refuses or cannot finish the answer.
 
-  local shell = applet:provider_shell()
-  shell:providers()
-  shell:select(provider_id)
-  shell:cycle(step) -- step is -1 or 1
-  shell:operations()
-  shell:info()
-  shell:run(operation[, args])
-  shell:cancel()
-  shell:login([provider_id])
-  shell:logout([provider_id])
-  shell:cancel_login()
-  shell:open([origin])
-  shell:close()
-  shell:toggle([origin])
-  shell:is_open()
-  shell:is_active()
+`query` must be nonblank and at most 128 Unicode characters. `count` (1–50,
+default 10) limits listed sources and previews, not links in the answer.
+Set `include_content = true` to request page content from DeepSeek.
+Expand the card to read the tool output.
+
+Custom model wrappers must return the original assistant message and tool
+calls for Codex and OpenAI search. Executors must preserve search arguments.
+
+TOOL EXECUTION AND LIMITS                            *neoagent-tool-execution*
+
+Responses advertises a tool's `text_input` as a custom tool with its grammar;
+local execution and session storage use the canonical single-string argument
+object. Set `custom_tools = false` on a provider, model, or Responses constructor
+for a JSON-only endpoint.
+
+Restricted workers recognize the shipped file, shell, `grep`, `find`,
+`apply_patch`, and `view_image` tools, including Pi's renamed file tools. The
+executor receives a copy with restricted `execute`; its other fields are
+unchanged. Custom tool grants are described in |neoagent-sandbox|.
+
+These tools limit prepared input strings to 16 MiB and paths to 32 KiB in both
+local and restricted execution. File arguments use the editor's environment
+and workspace cwd in either mode. Restricted file reads, writes, and edits
+have a 30-second execution deadline after worker startup, including
+parent-side image import. A timed-out write or edit can have incomplete
+effects; inspect the file before retrying.
+
+Pi selects PowerShell on Windows (`pwsh`, then `powershell` on `PATH`) and
+Bash on Unix (`bash`, then `sh` on `PATH`). The command tool is named `bash`,
+`powershell`, or `shell` and describes the selected interpreter to the model.
+Set the preset's `shell` option to select an interpreter explicitly; it will
+not fall back to another shell. The opt-in generic
+`require("neoagent.tools.shell").new()` tool uses Neovim's `shell` and
+`shellcmdflag`. Pi and the generic `shell` tool execute in the workspace cwd
+and accept a command and optional timeout in seconds; the default is no
+lifetime limit (`shell_timeout = false`).
+Explicit timeouts must be positive and at most 2147483.647 seconds. Restricted
+calls enforce them in the parent even if the worker becomes unresponsive.
+
+Command-backed tools set `NVIM` to the executing editor's server address and
+omit `NVIM_LISTEN_ADDRESS`. A restricted worker with no server supplies an
+empty address. The local subprocess API itself inherits the OS environment.
+
+`exec_command` accepts `cmd`, optional `workdir`, `shell`, `login` (default true),
+`tty` (default false). It uses Neovim's `shell` arguments and `shellcmdflag`
+unless an explicit shell is selected. `login` overrides POSIX login flags or
+PowerShell `NoProfile`; other arguments remain.
+Commands without a PTY receive closed stdin. A running command returns a
+`session_id` for later calls; see |neoagent-process-sessions| for its lifetime
+and capacity limits.
+
+`write_stdin` accepts that ID and optional `chars` (at most 65536 bytes).
+Empty input polls; nonempty input requires a PTY, except a single Ctrl-C
+(`"\u0003"` in JSON) interrupts either mode. Lifetime limits and forced
+termination remain available through |neoagent-process-sessions|.
+Platform interruption behavior is described in |neoagent-subprocess|.
+
+`yield_time_ms` limits observation; initial command waits clamp to at least
+250 ms. Poll/input waits accept zero through the maxima below:
+
+  Operation             Default (ms)    Maximum (ms)
+  exec_command          10000           30000
+  write_stdin, polling   5000          300000
+  write_stdin, input      250           30000
+
+Cancelling a poll preserves the process and unread output. Both tools accept
+`max_output_tokens` (0–10000, default 10000; four bytes per token). Results
+contain incremental output, truncation notices, and the exit status when known.
+Details separate `request_error`, target `error`, and `cleanup_error`;
+`outcome_uncertain` warns that effects may have completed without a known result.
+A cleanup failure does not invalidate a confirmed command outcome.
+
+`exec_command` exposes `sandbox_permissions`, `justification`, and optional
+`prefix_rule`; see |neoagent-sandbox|. Approval applies for the process's
+lifetime; polling does not change its authority.
+
+Pi `write` and `edit` and the opt-in `write_file` and `edit_file` replace
+regular files, preserve existing modes, reject symbolic links, and request
+mode `0644` for new files.
+`details.changed_paths` reports completed filesystem effects, including partial
+success when a tool also returns an error. The interactive Agent refreshes
+unmodified buffers for those paths. These are literal filesystem paths;
+relative paths use the workspace cwd without environment expansion. Bundled
+file tools report their prepared absolute targets.
+
+`edit` and `edit_file` take `path` and a nonempty `edits` list of
+`{ oldText, newText }` values. They accept files up to 64 MiB and require
+unique, non-overlapping matches in the original content. Exact matches precede
+a punctuation- and whitespace-tolerant fallback. Edits preserve surrounding
+text, the BOM, and line-ending convention.
+
+`apply_patch({ patch = text })` uses Codex's Begin/End Patch language: add,
+update, delete, move, contextual hunks, and EOF markers. Preparation is limited
+to 128 MiB of source and replacement content; result paths, diffs, and failure
+details share a 768 KiB budget. Split oversized patches into smaller requests.
+Publication is atomic per file; failures report completed and pending changes.
+Completed effects refresh unmodified buffers even if result observation is
+cancelled.
+
+`view_image({ path, detail })` requires an image-capable model and ImageMagick.
+`detail` defaults to `high`; `original` requires the model capability
+`supports_image_detail_original = true`, supplied by Codex catalogs or explicit
+configuration. Both preserve attachment bytes and detail in session storage.
+Replay on a model without original-detail support sends `high`.
+
+===============================================================================
+11. SESSIONS AND STORAGE                                   *neoagent-sessions*
+
+`require("neoagent.session").new()` creates an in-memory session. It accepts
+an optional store, initial messages, or validated tree snapshot. Its `files`
+option supplies an attachment writer; otherwise it uses in-memory storage.
+
+The bundled append-only store is: >lua
+
+  local store = require("neoagent.storage").new({
+    directory = directory,
+    cwd = cwd,
+  })
+
+  local session = require("neoagent.session").new({ store = store })
 <
 
-Restricted management endpoints may reject an otherwise valid model
-credential. The provider remains usable and the Shell shows a warning. Z.AI
-management origins derive from `base_url` and can be overridden with
-`service_opts.management_url`.
+Sessions created from the same bundled Store observe its accepted message and
+branch changes.
 
-llama.cpp model definitions can include a Hugging Face source, load
-parameters, and explicit thinking request layers: >lua
+No session file is created until the first message is accepted. Open an
+existing store with
+`require("neoagent.storage").open(path, workspace_storage)`. Obtain that
+capability from `store:workspace_storage()` or resolve it explicitly with
+`require("neoagent.workspace_storage").resolve(directory, cwd)`.
 
-  providers = {
-    ["llama.cpp"] = {
-      catalog = {
-        additions = {
-          qwen = {
-            hf_repo = "ggml-org/Qwen3.5-0.8B-GGUF",
-            quantization = "Q4_0",
-            load = { ctx_size = 32768, gpu_layers = 99 },
-            context_window = 32768,
-            max_output_tokens = 80000,
-            thinking = {
-              off = {
-                body = { chat_template_kwargs = { enable_thinking = false } },
-              },
-              high = {
-                body = { chat_template_kwargs = {
-                  enable_thinking = true,
-                  reasoning_effort = "high",
-                } },
-              },
-            },
-          },
-        },
-      },
-    },
-  }
+Workspace storage contains `workspace.json`, `sessions/<session-id>.jsonl`,
+`files/<sha256>/content`, `provider-cache/<namespace>/<sha256>.json`, and a
+rebuildable `session-index.json`. Back up or move the whole workspace
+directory. There is no garbage collection: unused blobs and provider mappings
+may remain.
+
+Session methods: >text
+
+  session:append(message[, state])
+  session:id()
+  session:identity()
+  session:messages()
+  session:context_messages()
+  session:checkpoint_identity()
+  session:entries()
+  session:entry(id)
+  session:leaf_id()
+  session:path([id])
+  session:transcript_entries([segment_id[, direction]])
+  session:state()
+  session:preview_compaction(values)
+  session:append_compaction(values)
+  session:move_to(id)
+  session:snapshot()
+  session:metadata()
+  session:store()
+  session:files()
+  session:file_cache()
 <
 
-Catalog additions remain selectable independently of the router inventory.
-Their IDs define loadable models and alias their Hugging Face router IDs.
-`models[id]` may override a router-reported model without keeping it in the
-catalog. `service_opts` may set `wait_timeout_ms`, `download_timeout_ms`, and
-`poll_interval_ms`.
+`state` may include `model = { provider, model }` and `thinking_level`.
+Omitted thinking state preserves the active branch value; a string selects a
+level; `vim.NIL` clears it. `move_to()` selects another tree entry, and the
+next append creates a branch.
 
-HTTP RECORDING                                            *neoagent-recording*
+`checkpoint_identity()` returns the active encrypted checkpoint's required
+API, provider, and model, or nil when there is none.
 
-Provider HTTP recording is disabled by default. Enable it with: >lua
+`transcript_entries(segment_id, direction)` returns copied entries for one
+segment of the active branch as `entries, nil, history`, or `nil, error`.
+Omit the starting entry ID for the latest segment. `direction` accepts
+`"first"`, `"previous"`, or `"next"`, stopping at endpoints. The bundled Store
+shares this API; see |neoagent-agent-api| for `history`.
 
-  require("neoagent").setup({
-    recording = {
-      enabled = true,
-    },
+`append_compaction(values)` requires `tokens_before` and either:
+
+  - Local: `summary` and optional `first_kept_entry_id` for the retained suffix.
+    Omit the ID to summarize the whole active context.
+  - Native: encrypted `native` and `retained_users`, an ordered list of
+    `{ entry_id, text_chars? }` records referencing user messages on the active
+    path. `text_chars` limits the request's text prefix across content blocks;
+    images, journal messages, and transcript text remain intact.
+
+`preview_compaction(values)` validates the same payload and returns
+prospective request messages without changing the journal or leaf, or
+`nil, error` if validation fails. Use it to budget the request before
+publishing a checkpoint.
+
+Create a linked child inside a Run with: >lua
+
+  local run = require("neoagent.async").run(function()
+    local child, err = require("neoagent.storage").fork(store, {
+      directory = directory,
+      entry_id = user_entry_id,
+      position = "before", -- or "at"
+    })
+    if not child then error(err, 0) end
+    return { ok = true, store = child }
+  end)
+<
+
+`storage.derive(snapshot, opts)` asynchronously copies a session, preserving
+the source tree. Pass `opts.source_files` to import attachments from another
+store. All retained branches are imported before publication. Copies within a
+workspace share blobs and provider mappings; other copies import blobs only.
+`storage.list_sessions(directory, cwd[, opts])` returns recent picker records.
+
+For sessions with a profile ID, use `require("neoagent.profile_sessions")`:
+`new`, `open`, `derive` and `list`. Pass `target_native_apis` to `derive` to
+list the checkpoint formats the target supports. If the selected fork path
+contains an encrypted checkpoint, the target must support its API and use
+the original provider and model.
+
+Session documents are authoritative. Workspace indexes are rebuilt when
+missing or invalid. Cross-process mutation uses `neoagent.file_lock`: >lua
+
+  local lock = require("neoagent.file_lock").new({
+    path = persistence_path .. ".lock",
+    timeout_ms = 15000,
+    poll_ms = 50,
+  })
+  local result = assert(lock:with(function() return update() end))
+<
+
+`acquire()` returns a lease with `release()`, and `acquire_async()` is
+cancellable. Locks use OS advisory ownership and stable private lock files.
+
+CONTEXT COMPACTION                                       *neoagent-compaction*
+
+Compaction shortens the next request while preserving the full session tree.
+Before inference, Neoagent compacts if the estimated input exceeds
+`context_window - reserve_tokens`. The estimate includes the shaped prompt,
+tool schemas and images. The reserve is capped at a quarter of the window
+(rounded down, minimum one token). A completed answer never triggers it.
+
+Set `compaction.auto = false` to keep manual compaction and overflow recovery
+only, or `compaction = false` to disable all three.
+
+`keep_recent_tokens` targets 64000 tokens for Codex and 20000 for Pi and Chat.
+The target is capped at half the space left after the reserve. Fewer messages
+may fit. Neoagent checks the resulting context before saving a checkpoint.
+On failure the old context and committed prompt remain available.
+
+For Pi and Chat, set `compaction.strategy` to:
+
+  prefix    Default. Keep the original system prompt, tool schemas and message
+            order for prompt caching. A temporary instruction asks for a
+            summary. Tool calls in the response are rejected.
+  summary   Use a dedicated summary prompt.
+
+Codex uses native compaction when available, otherwise a prefix summary with
+Codex handoff instructions. Native checkpoints retain recent user messages.
+Their encrypted context requires the original API, provider and model; it
+cannot be replaced with a local summary.
+
+Local summaries require a model that supports the included images. They
+lower thinking to `low` or the lowest enabled level,
+preserving `off` and lower selections. Without a selection, configured
+reasoning remains in effect. Output and thinking budgets must leave room for
+summary text. Request copies may shorten large text and tool results with
+omission markers; reductions and overflow recovery are bounded.
+
+`agent:compact(instructions)` accepts focus text for local summaries. Native
+compaction rejects non-empty instructions. The activity Run reports
+preparation failures or missing compactable history; disabled compaction or an
+unavailable model can return `nil, error` immediately.
+
+For the lower-level summary API, call
+`neoagent.compaction.local_component.evaluate(opts)`, pass its decision as
+`opts.budget` to `local_component.prepare(opts)`, then pass that result as
+`opts.preparation` to `neoagent.compaction.run(opts)`. Evaluation and
+preparation require a Run when authentication is involved. Results contain
+`summary`, `tokens_before`, optional `usage`, and optional
+`first_kept_entry_id`. `neoagent.compaction` also exposes `settings`,
+`estimate_context`, `should_compact`, and `serialize`.
+
+===============================================================================
+12. AGENT AND APPLET APIS                                 *neoagent-agent-api*
+
+`require("neoagent").new(opts[, runtime])` creates an independent Agent.
+Here `default_model` overrides workspace preferences and must work with the
+profile. In `setup()` it serves as a fallback. Pass a session, workspace or
+shared provider runtimes (`runtime.runtimes`) as the second argument: >lua
+
+  local neoagent = require("neoagent")
+  local session = require("neoagent.session").new()
+  local review = neoagent.new({
+    name = "Review",
+    tools = require("neoagent.tools").read_only(),
+    persistence = { enabled = false },
+    system_prompt = "Review this project.",
+  }, {
+    session = session,
+    workspace = vim.fn.getcwd(),
   })
 <
 
-Recording captures requests, responses, timing, and outcomes for model
-streams, catalog discovery, file uploads and metadata checks, Provider Shell
-operations, and built-in authentication. Model exchanges include Workspace,
-Agent, Session, provider, and model IDs.
+Agent methods: >text
 
-`recording.directory` defaults to `stdpath("state") .. "/neoagent"`.
-Recordings are stored under that root at: >text
-
-  workspaces/<basename>-<sha256>/recordings/<date>-<session-id>/
-  provider/recordings/<provider>/<date>/
-<
-Session-less Workspace exchanges use `unscoped` in place of the Session ID.
-File uploads and metadata checks use the shared provider directories.
-
-`recording.retention` controls completed files in each Session or shared
-provider directory:
-
-  `rolling`   Keep the newest successfully published exchange. This is the
-              default.
-  `all`       Keep every completed exchange.
-
-Failed finalization preserves the previous recording and the partial file.
-
-`recording.format` accepts:
-
-  `auto`   Publish YAML when compatible Mike Farah `yq` v4 is on `PATH`;
-           otherwise publish JSON Lines.
-  `yaml`   Require compatible `yq` v4 and publish `.yaml`.
-  `json`   Publish `.jsonl` without a `yq` dependency.
-
-YAML recordings represent JSON bodies as native values. Binary and large
-response bodies use marked base64 encoding. Replay preserves recorded bytes
-and chunk boundaries; reading YAML requires `yq`.
-
-Credential headers, credential-bearing URL values, known credential fields in
-non-model requests, and authentication response bodies classified as sensitive
-are replaced by `*`. Identifier-named request headers are masked too.
-
-Model request bodies, media-upload bodies, and ordinary provider response
-bodies are not sanitized. Recordings can therefore contain prompts, tool
-schemas and results, images, generated text, and other private interaction
-content. Treat them as sensitive when storing or sharing them.
-
-Recorder directories and files use private permissions. Failures produce
-content-free diagnostics and do not change provider results. A
-`.partial.ndjson` file marks an exchange interrupted by process exit or
-finalization failure. Failed finalization may also leave private `.body`
-temporary files beside it.
-
-LUA PROFILING                                             *neoagent-profiling*
-
-Use LuaJIT's sampling profiler to capture Lua function hotspots: >
-
-  :NeoagentProfile start
-  " Reproduce the slow operation.
-  :NeoagentProfile stop
+  agent:id()
+  agent:profile_id()
+  agent:label()
+  agent:applet()
+  agent:activity()
+  agent:summary()
+  agent:subscribe_activity(callback)
+  agent:presenter()
+  agent:dialogs()
+  agent:prepare()
+  agent:send(text)
+  agent:steer(text)
+  agent:dequeue_steering()
+  agent:compact([instructions])
+  agent:stop()
+  agent:branch(entry_id)
+  agent:select_branch([callback])
+  agent:navigate_transcript(direction)
+  agent:select_model([callback])
+  agent:set_model(provider, model)
+  agent:available_thinking_levels()
+  agent:get_thinking_level()
+  agent:set_thinking_level(level)
+  agent:cycle_thinking_level()
+  agent:set_ui_position(position)
+  agent:subscribe(callback)
+  agent:snapshot()
+  agent:get_session()
+  agent:get_model()
+  agent:get_model_selection()
+  agent:get_workspace()
+  agent:get_process_sessions()
+  agent:get_toolset()
+  agent:set_toolset(toolset)
+  agent:config()
+  agent:is_running()
+  agent:destroy()
 <
 
-The commands report the file path under
-`stdpath("state") .. "/neoagent/profiling"`. Stopping or exiting Neovim saves a
-private text report with function samples, call stacks up to ten frames deep,
-and shares of compiled Lua, interpreted Lua, C code, GC, and JIT compilation.
-If saving fails, run `:NeoagentProfile stop` again to retry.
+An Agent keeps the same profile, session and workspace. `send()` starts a
+turn while idle and queues steering while busy. It returns a Run for a new
+turn or `true` for queued input.
 
-Profiling covers all Lua in the editor process, including other plugins, and
-continues when an Agent is closed or switched. It uses a requested 2 ms sample
-interval; actual precision depends on the platform. Percentages are sampling
-estimates, not exact call durations. C samples include Neovim and native
-libraries without native stack details. Subprocesses are outside the capture.
-On builds using CPU-time sampling, idle and blocked time is not measured.
+`set_toolset()` swaps tools between runs and returns the old toolset. Supply
+`tools` and optionally `execute_tool`, `system_prompt`,
+`execution_policy({ root, cwd })`, `process_placement(context, spec)` and
+`sandbox` (`status`, optional `set_enabled`). Retained processes keep their
+original authority. Without execution facts, prompts describe a supplied
+executor as external and direct execution as host.
 
-Only one LuaJIT sampling profiler can run per process. Stop other sampling
-profilers before starting this one. On macOS, stop sampling before launching
-a PTY subprocess; see |neoagent-subprocess|. Reports include local source
-paths and function names; review them before sharing.
+`destroy()` cancels work and releases owned resources. A destroyed Agent
+rejects new work; caller-owned provider runtimes remain available. Retained
+process sessions survive `stop()` and UI close. Configure their limits with
+`runtime.process_sessions`; see |neoagent-process-sessions|.
 
-The Lua API is `require("neoagent.profiler").start()` and `.stop()`. Both return
-the report path on success, or `nil, error_message` on failure.
+`agent:subscribe(callback)` publishes `messages`, `context`, `event`,
+`submission_accepted`, and `finish` updates with increasing revisions.
+`snapshot()` supplies current state for a newly attached consumer.
+`submission_accepted` identifies the prompt that became durable.
 
-WORKSPACE SETTINGS                               *neoagent-workspace-settings*
+Snapshots and `messages` updates include `history`: optional starting entry
+`id`, one-based `position`, segment `total`, adjacent IDs `previous`/`next`,
+and the `latest` flag.
 
-With persistence enabled, the first accepted message saves model and thinking
-preferences. Automatic drafts save the Model at Workspace scope so its provider
-can select the next Profile; explicit choices save a Profile-specific Model.
-Thinking remains Profile-specific. A Model without thinking clears that
-preference. Resuming a Session uses its active branch's choices. UI position
-and the latest 100 accepted inputs are shared by the Workspace.
+A `messages` update with `reset = true` replaces the transcript, followed by
+any `events` and `result`. Snapshots and updates may include a positive
+`pending_message_ends` count: ignore queued transcript events until that many
+`message_end` publications have arrived.
 
-Settings, Sessions, and input history live under
-`<persistence.directory>/<workspace-basename>-<workspace-sha256>/`. Relative
-persistence directories resolve against the conversation's Workspace and remain
-stable when the editor's cwd changes. Invalid or unreadable settings leave
-defaults active and report the file to correct.
-`persistence.workspace_settings = false` keeps configured choices
-authoritative while preserving Sessions and input history.
+`agent:presenter()` serializes semantic selection, input, confirmation, and
+notice requests. `agent:dialogs()` exposes the Agent's dialog source for
+executor interactions. The bundled Agent Applet presents both; a headless
+Agent uses the fallback host presentation.
 
-`neoagent.workspace_settings.new({ directory = path, root = cwd })` exposes
-`metadata()`, `load()`, `merge(defaults)`, `write(settings)`, and
-`update(patch)`. Update merges keyed tables, replaces other values, and
-deletes `vim.NIL` keys.
+`branch()` and `select_branch()` move inside the Agent's session. New, resume,
+fork, and copy operations belong to the top-level Applet, which keeps one live
+claim for each session ID.
 
-===============================================================================
-3. COMMANDS                                                *neoagent-commands*
+`navigate_transcript(direction)` selects `"first"`, `"previous"`, `"next"`, or
+`"latest"` history without moving the session leaf. It returns `true` for a
+change, `false` at an endpoint, or `nil, error`; see |neoagent-ui|.
 
-  :Neoagent                       Toggle the UI.
-  :NeoagentCycle                  Open the Agent and Profile draft switcher.
-  :NeoagentResume [path]          Resume through the Session's Profile.
-  :NeoagentCopySession            Copy under a selected Profile.
-  :NeoagentStop                   Cancel the active Agent Run.
-  :NeoagentProfile start|stop     Profile Lua; see |neoagent-profiling|.
-  :NeoagentModel [provider/model] Select a Model or open the selector.
-  :NeoagentThinking [level]       Set or cycle the thinking level.
-  :NeoagentPosition [position]    Set or select the UI position.
-  :NeoagentTranscriptStyle style  Select the `pi` or `codex` Renderer.
-  :NeoagentProvider [op [args]]   Toggle the Provider Shell or run an action.
-  :NeoagentProvider!              Cancel the active provider operation or login.
-  :NeoagentCompact [instructions] Compact the active branch.
-  :NeoagentBranch [entry-id]      Move to an entry or select a branch point.
-  :NeoagentFork [entry-id]        Fork before a user message or select one.
-  :NeoagentToggleSandbox          Toggle sandbox execution for Pi or Codex.
-  :NeoagentSandboxInfo            Show sandbox status and capabilities.
+Command-facing Applet ~
 
-Use the `<Plug>` targets to assign global mappings: >lua
+`require("neoagent").default()` returns the active or last foreground Agent,
+or nil before work begins. `require("neoagent").applet()` returns the Applet
+used by commands. `require("neoagent").select_agent(value)` calls
+`applet:select(value)` with an Agent, its ID or its one-based index and
+returns the selected Agent or `nil, error`.
 
-  vim.keymap.set("n", "<leader>a", "<Plug>(NeoagentToggle)")
-  vim.keymap.set("n", "<leader>A", "<Plug>(NeoagentCycle)")
+`applet:fork()` returns a cancellable Run with result
+`{ ok = true, agent, input? }` or rejects invalid input with `nil, error`
+before starting. Session-copy selectors manage their own Runs. Destroying
+the Applet cancels pending forks and copies. Calling `setup()` again
+replaces an idle Applet; active runs and authentication block replacement.
+
+Applet methods: >text
+
+  applet:toggle()
+  applet:open()
+  applet:close()
+  applet:show_agents()
+  applet:new(profile_id)
+  applet:draft(profile_id[, workspace])
+  applet:retained_draft(profile_id[, workspace])
+  applet:get_draft_options([draft])
+  applet:update_draft_options(patch[, draft])
+  applet:resume([path])
+  applet:fork([entry_id[, position]])
+  applet:select_fork()
+  applet:copy_session()
+  applet:agents()
+  applet:active_agent()
+  applet:default_agent()
+  applet:select(value)
+  applet:destroy_agent(agent_or_id)
+  applet:foreground_applet()
+  applet:toggle_provider_shell()
+  applet:set_provider_shell(open)
+  applet:provider_shell_open()
+  applet:provider_shell()
+  applet:destroy()
 <
 
-Selectors filter labels and details with case-insensitive fuzzy matching. Use
-`<C-j>`/`<C-k>`, `<C-n>`/`<C-p>`, or arrow keys to move through results, and
-Enter to select. Normal-mode `q`, `<Esc>`, or `<C-c>`, Insert-mode `<C-c>`,
-and `:q` close the picker. Fork selection restores the chosen user message to
-the input.
-
-The resume picker searches configured and active Workspace storage locations
-and reads Profile identity from each Session header. A live Session selects its
-existing Agent. A dormant Session constructs an Agent from
-its recorded Profile and Workspace. Profile-free and unavailable-Profile
-Sessions are rejected. `:NeoagentCopySession` copies the visible Session's
-complete tree after Profile selection. Fork and copy retain the source Agent
-and foreground the derived Agent. If activation fails after creating the new
-Session, the error includes its path so it can be resumed.
-
-===============================================================================
-4. UI                                                            *neoagent-ui*
-
-The bundled Agent UI is available as `require("neoagent.ui").new(opts)`.
-
-The transcript supports native search, motions, Visual selection, and yank
-within the displayed segment. Streamed redraws pause during interactions that
-require stable text. `<A-f>` toggles following in an expanded streaming card.
-
-Compaction divides the active branch into segments, from the first message
-or a compaction card to just before the next compaction. Sessions open at the
-latest segment. Browsing older history preserves the draft and leaves the
-Agent running; returning to the latest segment restores current output.
-Use First, Previous, Next, and Latest in the menu above the transcript.
-Branch changes and accepted input also select the latest segment.
-
-Input submitted while an Agent is busy becomes steering and is consumed after
-the current assistant response and tool calls. The interrupt mapping cancels
-the Run and restores queued steering to the composer.
-
-Filename completion is available in Insert mode when `ui.completion` is true.
-Each Agent Applet has an input-history cursor; the Workspace stores the latest
-100 accepted entries.
-
-`<C-g>?` opens the current mapping reference. Configure `ui.mappings` with a
-lhs string, list of lhs strings, or `false` for each key:
-
-  Key                    Default             Action
-  help                   <C-g>?              Show mappings.
-  submit                 <CR>                Submit or accept completion.
-  complete               <Tab>               Complete filenames.
-  interrupt              <C-c>               Clear input; if empty, stop.
-  close_input            <Esc><Esc>          Hide from input Normal mode.
-  close_empty            <C-d>               Hide when input is empty.
-  card_details           <CR>                Expand card details.
-  card_raw               r                   Toggle raw Markdown details.
-  card_follow            <A-f>               Toggle following in details.
-  card_center            zz                  Center the expanded card.
-  card_previous          <A-k>, <C-Up>        Previous card.
-  card_next              <A-j>, <C-Down>      Next card or input.
-  focus_input            <C-w>j              Focus input.
-  focus_transcript       <C-w>k              Focus transcript.
-  provider_previous      <C-k>               Previous provider.
-  provider_next          <C-j>               Next provider.
-  menu_previous          K                   Previous action.
-  menu_next              J                   Next action.
-  cycle_thinking         <S-Tab>             Cycle thinking levels.
-  agents                 <A-n>               Switch Agent or draft.
-  select_model           <A-m>               Select Model.
-  resume_session         <A-r>               Resume Session.
-  history_previous       <Up>, <C-k>         Older input.
-  history_next           <Down>              Newer input.
-  select_history         <C-r>               Select from history.
-  dequeue_steering       <A-Up>               Restore queued steering.
-  toggle_provider_shell  <A-p>               Toggle Provider Shell.
-  provider_close         q                   Hide Provider Shell.
-  close                  q                   Hide Agent UI.
-
-`<C-c>` closes details and the Provider Shell, or cancels an active prompt.
-Dialog actions use `<CR>` or displayed shortcuts. Sandbox escalation requests
-default to denial.
-
-`ui.position` accepts `auto`, `left`, `right`, `top`, `bottom`, or `center`.
-Width and height accept a fraction in `(0, 1]`, an integer greater than one,
-or nil for the layout default. Provider Shell position accepts every value
-except `auto` and uses the same dimension rules.
-
-Set `ui.show_thinking = false` to hide reasoning from the transcript while
-retaining it in the Session. Set `ui.wrap_cards = true` to soft-wrap complete
-card lines.
-
-The bundled Renderers display PNG attachments with the Kitty graphics
-protocol. Tmux 3.3 or newer must enable pass-through for every pane that can
-host Neoagent: >tmux
-
-  set -g allow-passthrough all
-<
-
-Set `ui.images = false` to disable images, or set
-`ui.images.display = "expanded"` to show images only in card details. The
-default `"always"` shows them in the transcript and details. Unsupported
-images or unavailable transport use compact text fallbacks.
-`:checkhealth neoagent` reports transport requirements.
-
-Tools can publish changing PNG previews through `ctx.on_update` by retaining
-an image `id` and changing its `revision`. The final tool result determines
-what the Session retains; transient previews are neither journaled nor sent in
-later model requests.
+`get_draft_options()` returns explicit draft overrides. Inherited preferences
+and defaults are not included. `update_draft_options()` accepts a configuration
+patch and returns the accepted overrides; failed changes preserve the draft.
+Both methods use the selected draft when the argument is omitted.
 
 RENDERERS                                                 *neoagent-renderers*
 
-A Renderer turns copied semantic values into Pane content Tree nodes. Profiles
-select a default from the bundled Pi and Codex Renderers: >lua
+`require("neoagent.ui").new(opts)` creates the bundled view. Its renderer
+converts semantic blocks into Pane content trees. Choose `pi` or `codex`
+with `ui.style`, or set the renderer on an Agent Applet: >lua
 
   local renderers = require("neoagent.ui.renderers")
-  renderers.codex
-  renderers.pi
-  renderers.get("codex")
-  renderers.names()
+  local renderer = assert(renderers.get("codex"))
+  applet:set_renderer(renderer)
 <
-Select one with `ui.style` or provide `ui.renderer`. The explicit Renderer
-takes precedence and is borrowed by identity. `applet:set_renderer(renderer)`
-replaces one Agent Applet's Renderer and redraws its transcript. Draft
-presentation overrides survive Model and Profile changes.
+`renderers.names()` lists the built-in styles. An explicit `ui.renderer`
+takes precedence over the style and is used by identity. `set_renderer()`
+redraws the transcript. Draft overrides survive model and profile changes.
 
-A native Renderer has a non-empty `name`, an Applet `theme`, and these
+A native renderer has a non-empty `name`, an Applet `theme`, and these
 required methods:
 
   render_block(block, env, continuation)
@@ -1088,14 +1270,17 @@ required methods:
 
 Each method receives a copied semantic block and layout, focus, Theme, and
 image context. It returns a content Tree node and optional continuation,
-reused for the same block and surface until the Renderer changes. See
+reused for the same block and surface until the renderer changes. See
 |applet-trees| for the node vocabulary. Tool `render(opts)` hooks return
-semantic values for the active Renderer to convert into nodes.
+semantic values for the active renderer to convert into nodes.
+
+Only final tool results enter the session and later requests. For live PNG
+previews with `ctx.on_update`, see |neoagent-composition|.
 
 ===============================================================================
-5. CORE APIS                                               *neoagent-core-api*
+13. MODEL AND LOOP APIS                                    *neoagent-core-api*
 
-Models can be constructed without `setup()`: >lua
+To stream a response without `setup()`: >lua
 
   local model = require("neoagent.api.openai_completions").new({
     provider = "local",
@@ -1112,58 +1297,50 @@ Models can be constructed without `setup()`: >lua
 <
 
 Other constructors are `neoagent.api.anthropic_messages`,
-`neoagent.api.openai_responses`, and `neoagent.api.openai_codex_responses`.
-Optional settings include `api_key`, `context_window`, `max_output_tokens`,
-`timeout_ms`, and `request_opts`; `stream()` also accepts `system_prompt`,
-`tools`, and `request_opts`. A per-request `max_output_tokens` overrides
-output settings in `request_opts` after shaping, subject to provider limits.
-Responses requires at least 16 tokens. `max_thinking_tokens` caps explicit
-thinking budgets (currently Anthropic manual thinking), while
-`thinking_level` selects reasoning effort.
-Manual thinking must fit below the output limit and is disabled when the
-remaining budget is too small. Image-bearing calls supply `files`, a reader
-for their local file references. Configured provider Models may also receive
-`file_cache` from the same workspace. Session chat helpers bind both
-dependencies automatically. The Codex constructor adds `responses_lite`,
-`request_max_retries`, and `on_diagnostic`. A constructor also accepts the
-copied `request_context` identity described above, and `stream()` may supply
-additional identity fields using the same option.
+`neoagent.api.openai_responses` and `neoagent.api.openai_codex_responses`.
+All accept `api_key`. Codex also accepts `responses_lite`,
+`request_max_retries` and `on_diagnostic`.
 
-`timeout_ms` is a positive integer deadline in milliseconds. A per-stream
-`timeout_ms` overrides the constructor default; `false` disables that default
-for one stream. Configured catalog entries use `request_timeout_ms` to supply
-the constructor default.
+Models expose `api`, `provider`, `id`, `stream` and distinct `input`
+modalities (`text`, optionally `image`). Wrappers must preserve the optional
+`context_window` and `max_output_tokens` budgets.
 
-Models expose `api`, `provider`, `id`, `stream`, and unique `input` modalities
-(`text`, optionally `image`). Optional `context_window` and
-`max_output_tokens` set budgets; wrappers preserve them.
+Pass `system_prompt` and `tools` to `stream()`. Both constructors and streams
+accept `request_opts` and `request_context`; see |neoagent-provider-config|.
+For images, pass a `files` reader. Configured models also accept `file_cache`
+from the same workspace. The |neoagent-chat| helpers bind both.
 
-`thinking_level` selects a declared mapping from `model.thinking`; explicit
-`request_opts` take precedence. Omitting it keeps the configured wire options.
+  max_output_tokens       A per-call limit overrides `request_opts` after
+                          shaping, subject to provider limits. Responses
+                          requires at least 16 tokens.
+  thinking_level          Selects a mapping from `model.thinking`. Explicit
+                          `request_opts` take precedence. Omit this field to
+                          keep the configured wire options.
+  max_thinking_tokens     Caps Anthropic manual thinking below the output
+                          limit. A ceiling below 1024 disables it.
+  timeout_ms              Positive integer deadline in milliseconds. Catalogs
+                          set the constructor default via `request_timeout_ms`.
+                          Override it per stream or pass `false` to disable it.
 
-Built-in Models provide `estimate_request(opts[, "compact"])`, which returns
-estimated input tokens after shaping. Pass the corresponding call's request
-options and invoke it inside a Run, since Authentication may need to resolve
-credentials. It performs no inference or file preparation. Model wrappers
-preserve this method and acquire provider leases. Custom Models may omit it;
-compaction then estimates messages, the system prompt, and Tool schemas.
-Tokenization, images, and encrypted context remain approximate and may need
-overflow recovery.
+Call `model:estimate_request(opts[, "compact"])` inside a Run with the same
+options as the request. It estimates input tokens after shaping and may
+resolve credentials, but skips inference and file preparation. Wrappers
+preserve this method and acquire provider leases. If a custom model omits it,
+compaction estimates messages, the system prompt and tool schemas. Images,
+tokenization and encrypted context can still cause overflow.
 
 Errors can set `context_overflow = true` to request bounded context recovery.
-Set `retry_exhausted = "request"` when the Model's retry budget is spent, so
+Set `retry_exhausted = "request"` when the model's retry budget is spent, so
 outer recovery will not replay the failure. Compaction uses `"summary"` or
 `"native_reduction"` for its own budgets. Errors with
 `operation = "compaction"` do not trigger inference recovery. Estimation
 failures before compaction is needed retain their normal classification and
 retry behavior.
 
-Codex Models provide `compact(opts)`, a cancellable Run returning one
-encrypted context item and optional usage. Replaying the item requires its
-original API, provider, and Model. Native requests do not inherit the Model's
-stream output cap. Set `compaction_output_tokens` to cap native output; it
-must be at least 20000 tokens. This minimum also applies to caps supplied
-through `request_opts`.
+`model:compact(opts)` on Codex returns a cancellable Run with one encrypted
+context item and optional usage. Replay requires the same API, provider and
+model. Compaction ignores the stream output cap. Set `compaction_output_tokens`
+to limit output. The minimum is 20000 tokens, including via `request_opts`.
 
 Adapters preserve native assistant signatures for matching API, provider, and
 model identities; omitted fields default to the destination. For other
@@ -1224,38 +1401,35 @@ are `system_prompt`, `execute_tool`, `context`, `model_options`,
 `get_steering_messages`, `prepare_request_messages`, `prepare_request`,
 `on_event`, `on_done`, and `report`.
 
-The async `prepare_request_messages(messages, options)` callback receives
-copied messages and Model request options after commits, before each Model
-call. Return replacement messages or `nil, err`; the Loop validates the list
-and stops locally on failure. The list may contain a `nativeCompaction` item
-for a compatible Model. To budget the request, estimate the final replacement
-using the supplied options before returning it. Built-in adapters require a
-fresh estimate if credentials or later changes alter request content;
-credential-only header changes remain valid.
+Two optional async hooks run in order before inference. Both receive copies.
 
-The optional async `prepare_request({ messages, system_prompt, tools })`
-callback adds ephemeral request context after the owner-managed projection.
-It receives copies and returns `{ messages, system_prompt }` or nil to preserve
-the input. Request-only `system` and `developer` messages contain string
-content. They are accepted by Model requests and rejected by durable Sessions.
-`userContext` contains string content, encodes as a user message, and is
-protected from conversation reduction. Estimation and inference use the same
-projection.
+  messages, err, acknowledge = prepare_request_messages(messages, options)
 
-An optional third result, `acknowledge()`, runs immediately before the Model
-call. Steering may trigger another preparation pass; only the final validated
-pass is acknowledged. Use this to count request attempts, not provider
-acceptance or completion. Rejected or cancelled preparation is not
-acknowledged.
+Return replacement history or `nil, err`. The loop validates the list,
+including any `nativeCompaction` item, against the selected model. The
+optional third result is a function: `acknowledge()` runs immediately before
+inference. Steering can restart preparation. Only the final validated attempt
+is acknowledged; this does not imply provider acceptance.
+
+  projection = prepare_request({ messages, system_prompt, tools })
+
+Return `{ messages, system_prompt }` for this request only, or nil to use
+the input. Request-only `system`, `developer` and `userContext` messages
+carry strings and cannot be stored in a session. `userContext` encodes as a
+user message protected from conversation reduction.
+
+Budget the final projection using the supplied options. Changes to request
+content require a fresh estimate, even when caused by a credential refresh.
+Header-only credential changes are allowed.
 
 `commit_message(message)` returns `true` after the message becomes
 authoritative or `nil, err` on failure. Its optional third result is a copied
 observation message with presentation metadata. Assistant, tool-result, and
 steering messages commit before dependent work or final observation. A
 response containing only thinking is committed and followed up once. A second
-empty response ends with a Model error and retained partial messages.
+empty response ends with a model error and retained partial messages.
 
-A failed Model may propose
+A failed model may propose
 `recovery = { message = user_message, warning = text }`. The Loop commits
 partial output and that message, then prepares one follow-up. Standalone
 `stream()` callers receive the proposal and own any follow-up. Usage remains
@@ -1288,7 +1462,7 @@ configured credential. Stores implement `read`, `write`, `modify`, `list`, and
 `delete`. Metadata and cache-identity APIs return values that do not contain
 credentials.
 
-Providers may bind independent Authentication methods to named scopes: >lua
+Providers may bind independent authentication methods to named scopes: >lua
 
   providers = {
     example = {
@@ -1297,19 +1471,117 @@ Providers may bind independent Authentication methods to named scopes: >lua
     },
   }
 <
-Model wrapping uses `auth`. A Provider Service operation declares
+Model wrapping uses `auth`. A provider service operation declares
 `auth_scope = "dashboard"` and requests that credential with
 `ctx.resolve_auth("dashboard")`. The Provider Shell gates the operation and
 offers login and logout for each method independently. Authentication methods
 may set `login_label` and `logout_label` for those actions.
 
-Use `manager:wrap(model, id, { optional = true })` when the Model can run with
+Use `manager:wrap(model, id, { optional = true })` when the model can run with
 an ambient credential.
 
-LOCAL SUBPROCESSES                                       *neoagent-subprocess*
+CHAT ADAPTERS                                                  *neoagent-chat*
+
+`require("neoagent.chat")` adapts a session to a model or loop:
+
+  send(session, prompt, opts)  Commit the prompt and stream one response.
+  run(session, prompt, opts)   Commit the prompt and run the tool loop.
+  continue(session, opts)      Run the loop from the current context.
+
+Only one operation may modify a session at a time. `on_accept` observes the
+committed prompt; callback failures reach `report(message, level)` without
+stopping the turn. For steering between turns, see `get_steering_messages`
+in |neoagent-core-api|. For persistence, see |neoagent-sessions|.
+
+===============================================================================
+14. PROVIDER RUNTIMES AND SERVICES                *neoagent-provider-services*
+
+The UI shares one runtime per provider. Each runtime supplies authentication,
+optional management services and a catalog of selectable models: >text
+
+  catalog:start()
+  catalog:snapshot()
+  catalog:discoveries()
+  catalog:subscribe(callback)
+  catalog:refresh({ force = true })
+  catalog:publish_discoveries(models[, opts])
+  catalog:destroy()
+<
+
+`snapshot()` copies the model map, revision, source, freshness, refresh
+and persistence status. Subscribers get the current snapshot immediately.
+Updates leave resolved models unchanged.
+
+`catalog.discover(ctx)` returns a cancellable Run with `models` and optional
+ETag or Last-Modified validators. An unchanged result keeps the previous
+discoveries. Failure or an empty effective catalog keeps the last snapshot.
+
+A discovery source declares stable cache identity: >lua
+
+  catalog = {
+    source_id = "example-models",
+    source_revision = 1,
+    account_scoped = true,
+    ttl_ms = 14 * 24 * 60 * 60 * 1000,
+    source_options = function(provider)
+      return {
+        management_url = provider.service_opts.management_url,
+      }
+    end,
+    discover = discover_models,
+  }
+<
+
+Increase `source_revision` when changed discovery semantics make an existing
+cache unsafe. `source_options` returns JSON-safe provider options that affect
+discovery. Account-scoped sources use a hashed authentication identity and
+perform live discovery when no safe identity is available.
+
+Catalogs are cached under `stdpath("state") .. "/neoagent/provider/state"`,
+independently of session persistence. `catalog.ttl_ms` sets freshness; expired
+catalogs refresh automatically and retain their snapshot on transient failure.
+
+A provider service supplies `id`, `name`, `state()` and `operations`.
+Optional methods are `wrap_model(model)`, `subscribe(listener)`,
+`on_event(event)` and `destroy()`. Wrappers must preserve the model API.
+
+Each `operations[id]` has a `label` and `run(ctx)`. The context supplies
+provider configuration, raw arguments, credential resolution and interaction
+helpers. Return a cancellable run, optionally with a document to open.
+
+Non-mutating operations may run with model, compaction, and catalog work.
+Mutating operations require exclusive use of their service. Login and logout
+coordinate all services sharing the authentication method.
+
+`neoagent.provider_state.new(snapshot)` creates a semantic dashboard channel.
+Snapshots may contain `status`, `field`, `progress`, `limit`, `list`, and
+`activity` blocks. A `field.level` may be `info`, `success`, `warn`, `error`,
+or `muted`.
+
+Provider Shell methods: >text
+
+  local shell = applet:provider_shell()
+  shell:providers()
+  shell:select(provider_id)
+  shell:cycle(step) -- step is -1 or 1
+  shell:operations()
+  shell:info()
+  shell:run(operation[, args])
+  shell:cancel()
+  shell:login([provider_id])
+  shell:logout([provider_id])
+  shell:open([origin])
+  shell:close()
+  shell:toggle([origin])
+  shell:is_open()
+  shell:is_active()
+<
+
+===============================================================================
+15. LOCAL SUBPROCESSES                                   *neoagent-subprocess*
 
 `neoagent.subprocess_common` runs local processes under the caller's
-authority. It provides `run(spec, options)` and `scope()` without Tools, RPC,
+authority. It provides `run(spec, options)` and `scope()` without tools, RPC,
 or a terminal buffer. Supported hosts are Linux (x86, x64, ARM, ARM64), macOS
 (x64, ARM64), and Windows. Unsupported hosts fail before spawning with
 `process_supervision`.
@@ -1442,7 +1714,7 @@ POSIX supervision retains control of the original process group after leader
 exit. Job control and detached descendants can escape it. Windows PTYs assign
 a Job during creation; pipe Job assignment follows creation and has a startup
 race. Full restricted descendant containment belongs to the sandbox lease.
-Retained interactive Tools must not promise arbitrary POSIX descendant
+Retained interactive tools must not promise arbitrary POSIX descendant
 control.
 
 RETAINED PROCESSES                                 *neoagent-process-sessions*
@@ -1457,7 +1729,7 @@ them to diagnostics after destruction.
 
 Pi and Codex use their current sandbox toggle for new admissions, including
 headless Agents. Failed activation blocks restricted admission. Direct manager
-admissions use the current Toolset's `process_placement(context, spec)`; Tool
+admissions use the current Toolset's `process_placement(context, spec)`; tool
 calls use their executor's admission authority. The selector receives the
 execution context and a copied spec. Both placements support Linux, macOS,
 and Windows.
@@ -1568,422 +1840,94 @@ factory when constructing the manager. Each restricted target retains one
 sandbox worker until cleanup and release.
 
 ===============================================================================
-6. TOOLS AND SESSIONS                                   *neoagent-composition*
+16. HTTP RECORDING                                        *neoagent-recording*
 
-A Tool is `{ name, description, input_schema, execute }`. Construct individual
-bundled Tools with, for example, `require("neoagent.tools.read_file").new()`.
-`execute(arguments, ctx)` is async and returns its final
-`{ content = { ... }, isError?, details? }`. Content blocks contain UTF-8 text
-or local image references:
-`{ type = "image", file_id = sha256, mime_type = "image/png", bytes = byte_count, filename = "sample.png" }`.
-`filename` and `detail` (`high` or `original`) are optional metadata.
-Transient image updates sent through `ctx.on_update` require stable `id` and
-changing `revision` values; these fields are removed from persisted image blocks.
+Provider HTTP recording is disabled by default. Enable it with: >lua
 
-Tools that retain resources through result publication register
-`ctx.on_result({ finish = finish, recover = recover })`:
-
-  finish(message?)   Called once after storage accepts the result, or with nil
-                     on abandonment. Commit or dispose resources here.
-  recover(error)     Optional failure result for execution or result-validation
-                     errors, before abandonment; not called for cancellation.
-
-Both functions are synchronous. Later cancellation or presentation failure
-does not undo accepted storage. Custom executors must forward this registration
-and preserve model-visible references and output. Process Tools acknowledge
-their ID and output separately; omitted output remains available for polling.
-
-Bundled `read_file` receives the Session's managed writer as
-`ctx.context.files`. It stores the processed image bytes before returning a
-reference; the original file can then change or disappear without changing the
-attachment. `max_image_output_bytes` bounds the binary attachment, defaulting
-to 3.375 MiB (4.5 MiB after base64 encoding) so retained images also fit
-inline requests. With ImageMagick available, larger processed images are
-recompressed as JPEG. The maximum is 8 MiB; individual model endpoints may
-impose lower limits. Custom producers call the same writer's asynchronous
-`put(bytes)` and use the returned `{ file_id, bytes }` in their image blocks.
-Failed publication must fail the tool result rather than return a reference.
-
-Agent configuration accepts `decorate_tool(execute)`, which returns an executor
-wrapping the selected sandbox and approval policy. Delegate to the supplied
-function to retain that authority, including retained process admission: >lua
-
-  decorate_tool = function(execute)
-    return function(tool, arguments, ctx)
-      vim.notify("Running " .. tool.name)
-      return execute(tool, arguments, ctx)
-    end
-  end
-<
-
-Toolsets and the reusable Loop accept `execute_tool(tool, arguments, ctx)`;
-Agent configuration rejects it in favor of `decorate_tool`. Replace authority
-with `agent:set_toolset()`. For each call, the executor receives fresh copies
-of the Tool definition and the schema-validated arguments.
-
-`details` is Tool-owned JSON data. Executors may add an `execution` JSON
-object; both are retained in Session messages. Sandbox policy owns
-`execution.sandbox`. `cleanup_failed` reports a cleanup error;
-`cleanup_unobserved` means cancellation stopped the wait while cleanup
-continued independently. `cleanup_kind` classifies that cleanup outcome
-separately from the operation's `kind`. Neither changes a completed Tool's
-success or failure. `cleanup_notice` is the one-based index of the explanation
-in `content`, displayed alongside the Tool's ordinary preview and sent to the
-Model. The content block owns the notice text.
-
-Optional Tool fields are:
-
-  capabilities.read_files   Enable skill discovery for this toolset.
-  on_messages(messages, ctx)
-                            Derive state from the active conversation.
-  on_message(message, ctx)   With `on_messages`, consume accepted appends one
-                            message at a time. `on_messages` then restores
-                            state on first use, branch changes, or hook failure.
-                            Unchanged snapshots do not invoke message hooks.
-  render(opts)              Return semantic presentation data.
-  prompt_snippet            Short description for the Pi system prompt.
-  prompt_guidelines         Instruction strings for the Pi system prompt.
-  text_input                `{ parameter, grammar }` freeform representation.
-  input_schema_for_model(model)
-                            Return a schema from copied Model identity,
-                            input modalities, and image-detail capability.
-
-Bundled presets are: >lua
-
-  require("neoagent.tools").coding()
-  require("neoagent.tools").codex()
-  require("neoagent.tools").read_only()
-  require("neoagent.tools").update_plan()
-  require("neoagent.tools").all()
-<
-
-`coding()` provides Pi's `read`, a command Tool, `edit`, and `write`;
-`codex()` provides `exec_command`, `write_stdin`, `apply_patch`, and `view_image`.
-The optional `update_plan` derives state from successful calls on the active
-Session path.
-Filesystem search and Neoagent documentation Tools remain available through
-individual constructors and `all()`.
-
-                                                        *neoagent-web-search*
-
-To enable web search on Profiles that allow Tools: >lua
-
-  require("neoagent").setup({ web_search = {} })
-<
-
-Search is off by default, even in `all()`. An explicit
-`require("neoagent.tools").web_search(options)` in a Tool list takes
-precedence over the setup option.
-
-`backend` defaults to `"auto"` and follows the selected inference provider:
-
-  Provider          Backend    Search API
-  openai-codex      codex      ChatGPT subscription (Codex alpha API)
-  openai            openai     Metered Responses web search on supported Models
-  all others        deepseek   Metered DeepSeek Search API
-
-Search uses the backend's credentials (|neoagent-built-in-providers|) and
-never retries on another backend. To use DeepSeek with any Model, including
-one behind an OpenAI gateway, set `web_search = { backend = "deepseek" }`.
-
-The `"codex"` and `"openai"` backends require inference with the matching
-provider, endpoint, Model ID and account. OpenAI requires
-`https://api.openai.com/v1` and bills search to the same organization and
-project as inference. Configure `OpenAI-Organization` and `OpenAI-Project`
-in `providers.openai.request_opts.headers`. The Tool result's `usage` includes
-reported search tokens even if OpenAI refuses or cannot finish the answer.
-
-`query` must be nonblank and at most 128 Unicode characters. `count` (1–50,
-default 10) limits listed sources and previews, not links in the answer.
-Set `include_content = true` to request page content from DeepSeek.
-Expand the card to read the Tool output.
-
-Custom Model wrappers must return the original assistant message and Tool
-calls for Codex and OpenAI search. Executors must preserve search arguments.
-
-Responses advertises a Tool's `text_input` as a custom Tool with its grammar;
-local execution and Session storage use the canonical single-string argument
-object. Set `custom_tools = false` on a provider, Model, or Responses constructor
-for a JSON-only endpoint.
-
-Restricted workers recognize the shipped file, shell, `grep`, `find`,
-`apply_patch`, and `view_image` Tools, including Pi's renamed file Tools. The
-executor receives a copy with restricted `execute`; its other fields are
-unchanged. Custom Tool grants are described in |neoagent-sandbox|.
-
-These Tools limit prepared input strings to 16 MiB and paths to 32 KiB in both
-local and restricted execution. File arguments use the editor's environment
-and Workspace cwd in either mode. Restricted file reads, writes, and edits
-have a 30-second execution deadline after worker startup, including
-parent-side image import. A timed-out write or edit can have incomplete
-effects; inspect the file before retrying.
-
-Pi selects PowerShell on Windows (`pwsh`, then `powershell` on `PATH`) and
-Bash on Unix (`bash`, then `sh` on `PATH`). The command Tool is named `bash`,
-`powershell`, or `shell` and describes the selected interpreter to the Model.
-Set the preset's `shell` option to select an interpreter explicitly; it will
-not fall back to another shell. The opt-in generic
-`require("neoagent.tools.shell").new()` Tool uses Neovim's `shell` and
-`shellcmdflag`. Pi and the generic `shell` Tool execute in the Workspace cwd
-and accept a command and optional timeout in seconds; the default is no
-lifetime limit (`shell_timeout = false`).
-Explicit timeouts must be positive and at most 2147483.647 seconds. Restricted
-calls enforce them in the parent even if the worker becomes unresponsive.
-
-Command-backed Tools set `NVIM` to the executing editor's server address and
-omit `NVIM_LISTEN_ADDRESS`. A restricted worker with no server supplies an
-empty address. The local subprocess API itself inherits the OS environment.
-
-`exec_command` accepts `cmd`, optional `workdir`, `shell`, `login` (default true),
-`tty` (default false). It uses Neovim's `shell` arguments and `shellcmdflag`
-unless an explicit shell is selected. `login` overrides POSIX login flags or
-PowerShell `NoProfile`; other arguments remain.
-Commands without a PTY receive closed stdin. A running command returns a
-`session_id` for later calls; see |neoagent-process-sessions| for its lifetime
-and capacity limits.
-
-`write_stdin` accepts that ID and optional `chars` (at most 65536 bytes).
-Empty input polls; nonempty input requires a PTY, except a single Ctrl-C
-(`"\u0003"` in JSON) interrupts either mode. Lifetime limits and forced
-termination remain available through |neoagent-process-sessions|.
-Platform interruption behavior is described in |neoagent-subprocess|.
-
-`yield_time_ms` limits observation; initial command waits clamp to at least
-250 ms. Poll/input waits accept zero through the maxima below:
-
-  Operation             Default (ms)    Maximum (ms)
-  exec_command          10000           30000
-  write_stdin, polling   5000          300000
-  write_stdin, input      250           30000
-
-Cancelling a poll preserves the process and unread output. Both Tools accept
-`max_output_tokens` (0–10000, default 10000; four bytes per token). Results
-contain incremental output, truncation notices, and the exit status when known.
-Details separate `request_error`, target `error`, and `cleanup_error`;
-`outcome_uncertain` warns that effects may have completed without a known result.
-A cleanup failure does not invalidate a confirmed command outcome.
-
-`exec_command` exposes `sandbox_permissions`, `justification`, and optional
-`prefix_rule`; see |neoagent-sandbox|. Approval applies for the process's
-lifetime; polling does not change its authority.
-
-Pi `write` and `edit` and the opt-in `write_file` and `edit_file` replace
-regular files, preserve existing modes, reject symbolic links, and request
-mode `0644` for new files.
-`details.changed_paths` reports completed filesystem effects, including partial
-success when a Tool also returns an error. The interactive Agent refreshes
-unmodified buffers for those paths. These are literal filesystem paths;
-relative paths use the Workspace cwd without environment expansion. Bundled
-file Tools report their prepared absolute targets.
-
-`edit` and `edit_file` take `path` and a nonempty `edits` list of
-`{ oldText, newText }` values. They accept files up to 64 MiB and require
-unique, non-overlapping matches in the original content. Exact matches precede
-a punctuation- and whitespace-tolerant fallback. Edits preserve surrounding
-text, the BOM, and line-ending convention.
-
-`apply_patch({ patch = text })` uses Codex's Begin/End Patch language: add,
-update, delete, move, contextual hunks, and EOF markers. Preparation is limited
-to 128 MiB of source and replacement content; result paths, diffs, and failure
-details share a 768 KiB budget. Split oversized patches into smaller requests.
-Publication is atomic per file; failures report completed and pending changes.
-Completed effects refresh unmodified buffers even if result observation is
-cancelled.
-
-`view_image({ path, detail })` requires an image-capable Model and ImageMagick.
-`detail` defaults to `high`; `original` requires the Model capability
-`supports_image_detail_original = true`, supplied by Codex catalogs or explicit
-configuration. Both preserve attachment bytes and detail in Session storage.
-Replay on a Model without original-detail support sends `high`.
-
-`require("neoagent.session").new()` creates an in-memory Session. It accepts
-an optional store, initial messages, or validated tree snapshot. Its `files`
-option supplies an attachment writer; otherwise it uses in-memory storage.
-
-The bundled append-only store is: >lua
-
-  local store = require("neoagent.storage").new({
-    directory = directory,
-    cwd = cwd,
+  require("neoagent").setup({
+    recording = {
+      enabled = true,
+    },
   })
-
-  local session = require("neoagent.session").new({ store = store })
 <
 
-Sessions created from the same bundled Store observe its accepted message and
-branch changes.
+Recording captures requests, responses, timing, and outcomes for model
+streams, catalog discovery, file uploads and metadata checks, Provider Shell
+operations, and built-in authentication. Model exchanges include workspace,
+Agent, session, provider, and model IDs.
 
-No Session file is created until the first message is accepted. Open an
-existing store with
-`require("neoagent.storage").open(path, workspace_storage)`. Obtain that
-capability from `store:workspace_storage()` or resolve it explicitly with
-`require("neoagent.workspace_storage").resolve(directory, cwd)`.
+`recording.directory` defaults to `stdpath("state") .. "/neoagent"`.
+Recordings are stored under that root at: >text
 
-Workspace storage contains `workspace.json`, `sessions/<session-id>.jsonl`,
-`files/<sha256>/content`, `provider-cache/<namespace>/<sha256>.json`, and a
-rebuildable `session-index.json`. Back up or move the whole workspace
-directory. There is no garbage collection: unused blobs and provider mappings
-may remain.
+  workspaces/<basename>-<sha256>/recordings/<date>-<session-id>/
+  provider/recordings/<provider>/<date>/
+<
+Session-less workspace exchanges use `unscoped` in place of the session ID.
+File uploads and metadata checks use the shared provider directories.
 
-Tree-aware Session methods are: >lua
+`recording.retention` controls completed files in each session or shared
+provider directory:
 
-  session:append(message[, state])
-  session:id()
-  session:identity()
-  session:messages()
-  session:context_messages()
-  session:checkpoint_identity()
-  session:entries()
-  session:entry(id)
-  session:leaf_id()
-  session:path([id])
-  session:transcript_entries([segment_id[, direction]])
-  session:state()
-  session:preview_compaction(values)
-  session:append_compaction(values)
-  session:move_to(id)
-  session:snapshot()
-  session:metadata()
-  session:store()
-  session:files()
-  session:file_cache()
+  `rolling`   Keep the newest successfully published exchange. This is the
+              default.
+  `all`       Keep every completed exchange.
+
+Failed finalization preserves the previous recording and the partial file.
+
+`recording.format` accepts:
+
+  `auto`   Publish YAML when compatible Mike Farah `yq` v4 is on `PATH`;
+           otherwise publish JSON Lines.
+  `yaml`   Require compatible `yq` v4 and publish `.yaml`.
+  `json`   Publish `.jsonl` without a `yq` dependency.
+
+YAML recordings represent JSON bodies as native values. Binary and large
+response bodies use marked base64 encoding. Replay preserves recorded bytes
+and chunk boundaries; reading YAML requires `yq`.
+
+Credential headers, credential-bearing URL values, known credential fields in
+non-model requests, and authentication response bodies classified as sensitive
+are replaced by `*`. Identifier-named request headers are masked too.
+
+Model request bodies, media-upload bodies, and ordinary provider response
+bodies are not sanitized. Recordings can therefore contain prompts, tool
+schemas and results, images, generated text, and other private interaction
+content. Treat them as sensitive when storing or sharing them.
+
+Recorder directories and files use private permissions. Failures produce
+content-free diagnostics and do not change provider results. A
+`.partial.ndjson` file marks an exchange interrupted by process exit or
+finalization failure. Failed finalization may also leave private `.body`
+temporary files beside it.
+
+LUA PROFILING                                             *neoagent-profiling*
+
+Use LuaJIT's sampling profiler to capture Lua function hotspots: >
+
+  :NeoagentProfile start
+  " Reproduce the slow operation.
+  :NeoagentProfile stop
 <
 
-`state` may include `model = { provider, model }` and `thinking_level`.
-Omitted thinking state preserves the active branch value; a string selects a
-level; `vim.NIL` clears it. `move_to()` selects another tree entry, and the
-next append creates a branch.
+The commands report the file path under
+`stdpath("state") .. "/neoagent/profiling"`. Stopping or exiting Neovim saves a
+private text report with function samples, call stacks up to ten frames deep,
+and shares of compiled Lua, interpreted Lua, C code, GC, and JIT compilation.
+If saving fails, run `:NeoagentProfile stop` again to retry.
 
-`checkpoint_identity()` returns the active encrypted checkpoint's required
-API, provider, and Model, or nil when there is none.
+Profiling covers all Lua in the editor process, including other plugins, and
+continues when an Agent is closed or switched. It uses a requested 2 ms sample
+interval; actual precision depends on the platform. Percentages are sampling
+estimates, not exact call durations. C samples include Neovim and native
+libraries without native stack details. Subprocesses are outside the capture.
+On builds using CPU-time sampling, idle and blocked time is not measured.
 
-`transcript_entries(segment_id, direction)` returns copied entries for one
-segment of the active branch as `entries, nil, history`, or `nil, error`.
-Omit the starting entry ID for the latest segment. `direction` accepts
-`"first"`, `"previous"`, or `"next"`, stopping at endpoints. The bundled Store
-shares this API; see |neoagent-agents| for `history`.
+Only one LuaJIT sampling profiler can run per process. Stop other sampling
+profilers before starting this one. On macOS, stop sampling before launching
+a PTY subprocess; see |neoagent-subprocess|. Reports include local source
+paths and function names; review them before sharing.
 
-`append_compaction(values)` requires `tokens_before` and either:
-
-  - Local: `summary` and optional `first_kept_entry_id` for the retained suffix.
-    Omit the ID to summarize the whole active context.
-  - Native: encrypted `native` and `retained_users`, an ordered list of
-    `{ entry_id, text_chars? }` records referencing user messages on the active
-    path. `text_chars` limits the request's text prefix across content blocks;
-    images, journal messages, and transcript text remain intact.
-
-`preview_compaction(values)` validates the same payload and returns
-prospective request messages without changing the journal or leaf, or
-`nil, error` if validation fails. Use it to budget the request before
-publishing a checkpoint.
-
-Create a linked child inside a Run with: >lua
-
-  local run = require("neoagent.async").run(function()
-    local child, err = require("neoagent.storage").fork(store, {
-      directory = directory,
-      entry_id = user_entry_id,
-      position = "before", -- or "at"
-    })
-    if not child then error(err, 0) end
-    return { ok = true, store = child }
-  end)
-<
-
-`storage.derive(snapshot, opts)` creates an independent copy while preserving
-the source tree. It is asynchronous and accepts `opts.source_files` when
-importing attachments from another store. All retained branches are imported
-before the destination document is published. Same-workspace copies share
-blobs and provider mappings; cross-workspace copies import blobs only.
-`storage.list_sessions(directory, cwd[, opts])` returns recent picker records.
-
-`require("neoagent.profile_sessions")` associates Session headers with stable
-Profile IDs. It provides `new`, `open`, `derive`, and `list` operations for
-new, resumed, forked, and copied Profile Sessions. Generic Session and storage
-constructors remain Profile-free. For `derive`, pass `target_native_apis` as a
-list of APIs whose encrypted checkpoints the target can preserve. The selected
-fork path determines compatibility. Its encrypted checkpoint requires a
-matching target API, and the derived Agent must use the original provider and
-Model.
-
-Session documents are authoritative. Workspace indexes are rebuilt when
-missing or invalid. Cross-process mutation uses `neoagent.file_lock`: >lua
-
-  local lock = require("neoagent.file_lock").new({
-    path = persistence_path .. ".lock",
-    timeout_ms = 15000,
-    poll_ms = 50,
-  })
-  local result = assert(lock:with(function() return update() end))
-<
-
-`acquire()` returns a lease with `release()`, and `acquire_async()` is
-cancellable. Locks use OS advisory ownership and stable private lock files.
-
-CONTEXT COMPACTION                                       *neoagent-compaction*
-
-Automatic compaction runs before inference when estimated context reaches
-`context_window - reserve_tokens`. Set `compaction = false` to disable it, or
-`compaction.auto = false` to keep only manual and overflow recovery.
-Successful final answers do not trigger compaction.
-
-Pi and Chat summarize the original prefix with their prompt, Tool schemas,
-and message order. Codex uses native compaction when its Model provides it,
-otherwise a prefix summary with Codex handoff instructions. Native checkpoints
-retain recent user messages and require the original API, provider, and Model
-to resume. Local summaries cannot replace encrypted context. Compaction
-changes request context; the complete Session tree remains available.
-
-Request budgets include shaping, the system prompt, Tool schemas, images, and
-reserved output. `keep_recent_tokens` defaults to 64000 for Codex and 20000
-for Pi and Chat, with explicit settings overriding Profile defaults. It is an
-upper target, not guaranteed retention, and is reduced for smaller context
-windows. Summarizing Models must support the consumed images. Checkpoints are
-validated and budgeted before publication; failures leave the prior context
-and committed messages intact. A later continuation need not resubmit the
-prompt.
-
-Local summary requests lower thinking to `low` or the lowest enabled level,
-preserving `off` and lower selections. Without a selection, configured
-reasoning remains in effect. Output and thinking budgets must leave room for
-summary text. Request copies may shorten large text and Tool results with
-omission markers; reductions and overflow recovery are bounded.
-
-`compaction.strategy` applies to Pi and Chat, including headless Agents:
-
-  prefix    Default. Summarize the original prefix with its system prompt,
-            Tool schemas, and message order, preserving cached prompt prefixes.
-  summary   Opt-in dedicated local summary prompt.
-
-Prefix mode adds a temporary instruction outside the Session and rejects Tool
-calls in summary output. If the request still cannot fit after reduction,
-compact earlier or reduce the input. This setting does not affect Codex.
-
-`agent:compact(instructions)` accepts focus text for local summaries. Native
-compaction rejects non-empty instructions. The activity Run reports
-preparation failures or missing compactable history; disabled compaction or an
-unavailable Model can return `nil, error` immediately.
-
-For the lower-level summary API, call
-`neoagent.compaction.local_component.evaluate(opts)`, pass its decision as
-`opts.budget` to `local_component.prepare(opts)`, then pass that result as
-`opts.preparation` to `neoagent.compaction.run(opts)`. Evaluation and
-preparation require a Run when Authentication is involved. Results contain
-`summary`, `tokens_before`, optional `usage`, and optional
-`first_kept_entry_id`. `neoagent.compaction` also exposes `settings`,
-`estimate_context`, `should_compact`, and `serialize`.
-
-Session adapters are: >lua
-
-  require("neoagent.chat").send(session, prompt, opts)
-  require("neoagent.chat").run(session, prompt, opts)
-  require("neoagent.chat").continue(session, opts)
-<
-`continue()` uses projected context without adding a user message. The
-optional `get_steering_messages` callback supplies user-message tables between
-assistant/tool turns and supports the acknowledgement return documented under
-|neoagent-core-api|. Session adapters allow one active mutation per Session.
-`on_accept` observes a committed user message; callback failures reach
-`report(message, level)` without stopping the turn.
+The Lua API is `require("neoagent.profiler").start()` and `.stop()`. Both return
+the report path on success, or `nil, error_message` on failure.
 
 vim:tw=78:ts=8:noet:ft=help:norl:

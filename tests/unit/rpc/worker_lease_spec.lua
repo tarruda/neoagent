@@ -3,7 +3,6 @@ local async = require("neoagent.async")
 local helper = require("tests.helpers.subprocess")
 local pipes = require("neoagent.subprocess.pipe")
 local workers = require("neoagent.rpc.worker_lease")
-local util = require("neoagent.util")
 
 local native_new, new_timer = pipes.new, vim.uv.new_timer
 

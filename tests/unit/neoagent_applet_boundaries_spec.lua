@@ -1,3 +1,4 @@
+local install_agent = require("tests.helpers.install_agent")
 local assert = require("luassert")
 local compositions = require("neoagent.profiles")
 ---@type fun(context: Neoagent.ProfileAgentContext): Neoagent.Agent
@@ -405,7 +406,7 @@ describe("Neoagent Applet boundaries", function()
       error("activity registration failed")
     end
 
-    local ok, err = pcall(NeoagentApplet._from_agents, {
+    local ok, err = pcall(NeoagentApplet.new, {
       agents = { headless },
     })
 
@@ -520,10 +521,21 @@ describe("Neoagent Applet boundaries", function()
     assert.is_nil((unvisited_surface:owner()))
   end)
 
+  it("leaves a borrowed Agent available after rejecting the active index", function()
+    local headless = agent(fake_model.new({}))
+    local ok, err = pcall(NeoagentApplet.new, { agents = { headless }, active = 2 })
+    assert.is_false(ok)
+    assert.matches("Active Agent index is out of range", tostring(err))
+    assert.is_nil((headless:applet()))
+    local owner = NeoagentApplet.new({ agents = { headless }, active = 1 })
+    applets[#applets + 1] = owner
+    assert.are.equal(headless, owner:default_agent())
+  end)
+
   it("restores a headless Agent after duplicate adoption is rejected", function()
     local headless = agent(fake_model.new({}))
 
-    local ok, err = pcall(NeoagentApplet._from_agents, {
+    local ok, err = pcall(NeoagentApplet.new, {
       agents = { headless, headless },
     })
 
@@ -766,7 +778,7 @@ describe("Neoagent Applet boundaries", function()
     assert.is_false((lazy:is_destroyed()))
 
     local headless = agent(fake_model.new({}))
-    assert.is_nil(neoagent._set_default(headless))
+    assert.is_nil(install_agent(headless))
     local replacement = neoagent.applet()
     applets[#applets + 1] = replacement
     assert.are.equal(headless, neoagent.select_agent(headless))

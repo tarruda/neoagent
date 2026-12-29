@@ -36,7 +36,7 @@ ProfileDraft.__index = ProfileDraft
 function ProfileDraft.new(opts)
   assert(type(opts) == "table", "ProfileDraft options are required")
   assert(type(opts.key) == "string" and opts.key ~= "", "ProfileDraft key is required")
-  local resolved = composition.copy(opts.composition)
+  local resolved = opts.composition
   assert(type(resolved) == "table" and type(resolved.profile) == "table", "ProfileDraft composition is required")
   assert(type(opts.workspace) == "string" and opts.workspace ~= "", "ProfileDraft Workspace is required")
   assert(type(opts.applet) == "table", "ProfileDraft Agent Applet is required")
@@ -60,6 +60,7 @@ function ProfileDraft.new(opts)
     composition_revision = 0,
     selection_revision = 0,
   }, ProfileDraft)
+  -- Applet construction has seen the candidate. Check it before taking ownership.
   selection.validate(resolved, self.selection_context)
   return self
 end
@@ -91,7 +92,7 @@ end
 ---@param key string
 function ProfileDraft:pin(key)
   assert(self:is_active(), "ProfileDraft is not active")
-  local accepted = self:snapshot()
+  local accepted = util.shallow_copy(self.accepted)
   accepted.automatic = false
   self.key = key
   self:accept(accepted)
@@ -110,6 +111,17 @@ end
 ---@return Neoagent.ProfileComposition
 function ProfileDraft:snapshot()
   return composition.copy(self.accepted)
+end
+
+---@param candidate Neoagent.ProfileComposition
+---@return Neoagent.UIPresentation
+function ProfileDraft:presentation(candidate)
+  local previous = self.accepted
+  local reuse = previous.profile.id == candidate.profile.id
+    and previous.config.ui.style == candidate.config.ui.style
+    and previous.renderer == candidate.renderer
+    and previous.renderer_factory == candidate.renderer_factory
+  return composition.presentation(candidate, reuse and { renderer = self.applet.renderer } or nil)
 end
 
 ---@return Neoagent.ModelSelection?
@@ -154,7 +166,7 @@ end
 function ProfileDraft:accept(candidate, selection_changed)
   assert(self:is_active(), "ProfileDraft is not active")
   local previous = self.accepted
-  self.accepted = composition.copy(candidate)
+  self.accepted = candidate
   self.composition_revision = self.composition_revision + 1
   self.profile = candidate.profile
   if

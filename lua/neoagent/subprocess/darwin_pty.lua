@@ -2,8 +2,7 @@ local ffi = require("ffi")
 local validate = require("neoagent.subprocess.validate")
 local environment = require("neoagent.subprocess.environment")
 local executable = require("neoagent.subprocess.posix_executable")
-local streams = require("neoagent.subprocess.streams")
-local children = require("neoagent.subprocess.posix_child")
+local posix_pty = require("neoagent.subprocess.posix_pty")
 local M = {}
 
 -- Darwin's public libc ABI; no Neovim or LuaJIT private structure access.
@@ -50,22 +49,11 @@ end
 ---@param callbacks Neoagent.SubprocessCallbacks
 ---@return Neoagent.SubprocessDriver
 function M.new(spec, env, callbacks)
-  local release = require("neoagent.subprocess.release").new(callbacks.released)
-  local io = streams.new({
-    output = callbacks.output,
-    exited = callbacks.exited,
-    closed = callbacks.closed,
-    failed = callbacks.failed,
-    input_failed = callbacks.input_failed,
-    released = release.retain(),
-  })
-  ---@type Neoagent.PosixChild?
-  local child
   ---@type uv.uv_pipe_t?
   local output
   ---@type table<integer, boolean>
   local descriptors = {}
-  local started, disposed = false, false
+  local disposed = false
   ---@type {argv: ffi.cdata*, env: ffi.cdata*, strings: string[][]}?
   local arguments
   ---@type integer?
@@ -77,21 +65,6 @@ function M.new(spec, env, callbacks)
     end
     arguments = nil
   end
-  local function dispose()
-    disposed = true
-    release_descriptors()
-    local ok, err = pcall(function()
-      if child then
-        child.terminate(true)
-        child.close()
-      end
-    end)
-    io.dispose()
-    release.close()
-    if not ok then
-      error(err, 0)
-    end
-  end
   local function resize(columns, rows)
     local size = ffi.new("NeoagentDarwinPtySize[1]", { { rows, columns, 0, 0 } })
     if not output or output:is_closing() or C.ioctl(assert(master), 0x80087467, size) ~= 0 then
@@ -99,22 +72,14 @@ function M.new(spec, env, callbacks)
     end
     return true
   end
-  local function start()
+  ---@param io Neoagent.ProcessStreams
+  ---@param attach fun(pid: integer)
+  local function launch(io, attach)
     local paths = executable.candidates(assert(spec.argv[1]), env.PATH)
     local entries = environment.list(env)
     -- The child inherits this root with its address space. Parent cleanup
     -- cannot release the child's backing strings before it executes.
     arguments = { argv = strings(spec.argv), env = strings(entries), strings = { spec.argv, entries } }
-    child = children.new({
-      exited = function(code, signal)
-        callbacks.exited(code, signal)
-        io.exited()
-      end,
-      output = callbacks.output,
-      closed = callbacks.closed,
-      released = release.retain(),
-      failed = callbacks.failed,
-    })
     local master_fd = ffi.new("int[1]") --[[@as Neoagent.DarwinPtyInts]]
     local slave_fd = ffi.new("int[1]") --[[@as Neoagent.DarwinPtyInts]]
     local size = ffi.new("NeoagentDarwinPtySize[1]", { { spec.stdio.rows, spec.stdio.columns, 0, 0 } })
@@ -170,9 +135,8 @@ function M.new(spec, env, callbacks)
       spec.cwd,
       arguments.argv,
       arguments.env,
-      child.attach
+      attach
     )
-    started = true
     release_descriptors()
     check("signal mask restoration", restored)
     io.read(output, "pty")
@@ -193,42 +157,12 @@ function M.new(spec, env, callbacks)
     if callbacks.execution then
       callbacks.execution("started")
     end
-    child.poll()
-    return true
   end
-  local function terminate(force)
-    if not started then
-      dispose()
-      io.exited()
-      return true
-    end
-    return assert(child).terminate(force)
-  end
-  return {
-    start = start,
-    observe = function(done)
-      done(assert(child).poll())
-    end,
-    cleanup_ms = validate.REAP_MS,
-    delivery_delay_ns = io.delivery_delay_ns,
-    write = io.write,
-    flush = io.flush,
-    writable = io.writable,
-    close_stdin = function()
-      error(validate.error("unsupported_control", "PTY stdin cannot be closed portably"), 0)
-    end,
-    resize = resize,
-    interrupt = function()
-      return io.write("\3")
-    end,
-    stop = function()
-      return terminate(false)
-    end,
-    kill = function()
-      return terminate(true)
-    end,
-    dispose = dispose,
-  }
+
+  return posix_pty.new(callbacks, launch, resize, function()
+    disposed = true
+    release_descriptors()
+  end)
 end
 
 return M

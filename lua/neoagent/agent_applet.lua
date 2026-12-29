@@ -39,7 +39,7 @@ local M = {}
 ---@field text string
 ---@field created boolean
 ---@field kind 'turn'|'steering'
----@field input_cleared? boolean
+---@field input_state? "cleared"|"restored"
 
 ---@class Neoagent.AppletBindingRestore
 ---@field display_label string
@@ -516,6 +516,18 @@ function AgentApplet:_context(value)
   return self:_context_for(value, self.agent_value ~= nil)
 end
 
+---@param value string
+function AgentApplet:_track_input(value)
+  if value ~= self.input_value and self.input_submission_id then
+    local submission = self:_submission(self.input_submission_id)
+    -- Editing a restored prompt replaces that queued submission.
+    if not submission or submission.input_state ~= "restored" then
+      self.input_submission_id = nil
+    end
+  end
+  self.input_value = value
+end
+
 ---@param view Neoagent.View?
 ---@return string
 function AgentApplet:_capture_input(view)
@@ -524,10 +536,7 @@ function AgentApplet:_capture_input(view)
   end
   local ok, value = pcall(view.get_input, view)
   if ok and type(value) == "string" then
-    if value ~= self.input_value then
-      self.input_submission_id = nil
-    end
-    self.input_value = value
+    self:_track_input(value)
   end
   return self.input_value
 end
@@ -594,28 +603,6 @@ function AgentApplet:_hydrate_view(view, snapshot, label, files)
     workspace = assert(snapshot.context.workspace),
     position = positions[snapshot.context.position] and snapshot.context.position or nil,
   }
-end
-
----@param patch Neoagent.AgentContext
----@return Neoagent.AgentContext?, Neoagent.Error?
-function AgentApplet:set_draft_context(patch)
-  assert(type(patch) == "table" and not util.is_list(patch), "Agent Applet draft context must be an object")
-  if self:_agent_or_nil() then
-    return nil, util.error("agent", "A bound Agent owns the Applet context")
-  end
-  assert(patch.workspace == nil or patch.workspace == self.workspace_root, "Agent Applet Workspace is immutable")
-  local candidate = util.deep_merge(self.draft_context, patch) --[[@as Neoagent.AgentContext]]
-  local context = self:_context(candidate)
-  local view = self.view_value
-  if view and not view.destroyed then
-    local published, err = call_view(view, "set_context", context)
-    if not published then
-      pcall(view.set_context, view, self:_context())
-      return nil, err
-    end
-  end
-  self.draft_context = candidate
-  return util.copy(context)
 end
 
 ---@class Neoagent.DraftPresentation
@@ -858,7 +845,10 @@ function AgentApplet:_queue_submission(agent, text, created, submission_id, kind
     kind = kind,
   }
   self.submissions[#self.submissions + 1] = submission
-  self.input_submission_id = submission_id
+  -- Programmatic sends can leave a different submission in the composer.
+  if self.input_value == text then
+    self.input_submission_id = submission_id
+  end
   return submission
 end
 
@@ -881,7 +871,7 @@ function AgentApplet:_clear_submission_input(submission)
     end
   end
   self.input_value = ""
-  submission.input_cleared = true
+  submission.input_state = "cleared"
   return true
 end
 
@@ -929,17 +919,17 @@ function AgentApplet:_submission_accepted(update)
   local current = self:_capture_input(view)
   if self.input_submission_id == selected.id then
     self.input_submission_id = nil
-    if current == selected.text then
+    if current == update.prompt then
       self.input_value = ""
     end
   end
   if view and not view.destroyed then
-    local accepted, err = call_view(view, "submission_accepted", selected.text)
+    local accepted, err = call_view(view, "submission_accepted", update.prompt)
     if not accepted then
       self:_notify(err.message, vim.log.levels.ERROR)
     end
   end
-  self:_record_history(selected.text)
+  self:_record_history(update.prompt)
   return true
 end
 
@@ -953,14 +943,14 @@ function AgentApplet:_finish_submissions(result)
       rejected = submission
     elseif submission.kind == "steering" then
       retained[#retained + 1] = submission
-      if not result.ok and submission.input_cleared and self.input_submission_id == submission.id then
+      if not result.ok and submission.input_state == "cleared" and self.input_submission_id == submission.id then
         restore = submission
       end
     end
   end
   self.submissions = retained
   if restore and self:_restore_input(restore.text) == restore.text then
-    restore.input_cleared = false
+    restore.input_state = "restored"
   end
   if rejected then
     self:_reject_agent(rejected.agent, result.error, rejected.text)
@@ -989,16 +979,14 @@ function AgentApplet:_attempt_submission(text)
     self:_restore_input(text)
     return nil, agent_err
   end
-  self:_restore_input(text)
-  local represented = self.input_submission_id and self:_submission(self.input_submission_id) or nil
-  if
-    represented
-    and represented.agent == agent
-    and represented.kind == "turn"
-    and represented.text == text
-    and agent:is_running()
-  then
-    return true
+  local current = self:_restore_input(text)
+  local input_id = self.input_submission_id
+  local represented = current == text and input_id and self:_submission(input_id) or nil
+  if represented and represented.agent == agent and represented.input_state ~= "restored" and agent:is_running() then
+    if represented.text == text then
+      return true
+    end
+    represented = nil
   end
   local provisional = created or self.binding_restore ~= nil
   local prepared, prepare_err = agent:prepare()
@@ -1013,10 +1001,9 @@ function AgentApplet:_attempt_submission(text)
     return nil, prepare_err
   end
   if represented and represented.agent == agent and represented.kind == "steering" then
-    if agent:is_running() then
-      return true
-    end
-    local resumed, resume_err = agent:resubmit_steering(represented.id)
+    -- A rejected turn restores the edited claim to the queue.
+    represented.text = text
+    local resumed, resume_err = agent:resubmit_steering(represented.id, text)
     if resumed then
       self:_clear_submission_input(represented)
       return resumed, resume_err
@@ -1098,11 +1085,13 @@ function AgentApplet:_dequeue_steering()
   local view = self.view_value
   local current = self:_capture_input(view)
   local messages, ids = agent:dequeue_steering()
-  local represented = self.input_submission_id and self:_submission(self.input_submission_id) or nil
-  if represented and current == represented.text then
-    self.input_value = ""
-    if view and not view.destroyed then
-      pcall(view.set_input, view, "")
+  for index, id in ipairs(ids) do
+    if id == self.input_submission_id and current == messages[index] then
+      self.input_value = ""
+      if view and not view.destroyed then
+        pcall(view.set_input, view, "")
+      end
+      break
     end
   end
   self:_forget_submissions(ids)
@@ -1533,15 +1522,12 @@ end
 ---@return unknown, Neoagent.Error?
 function AgentApplet:set_input(value)
   assert(type(value) == "string", "Agent Applet input must be a string")
-  if value ~= self.input_value then
-    self.input_submission_id = nil
-  end
   local view = self:_ensure_view()
   local set, result = call_view(view, "set_input", value)
   if not set then
     return nil, result
   end
-  self.input_value = value
+  self:_track_input(value)
   return result == nil and value or result
 end
 

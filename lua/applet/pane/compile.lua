@@ -2867,24 +2867,32 @@ end
 
 ---@param value Applet.Fragment
 ---@param key string
-local function reset_regions(value, key)
-  value.regions = {
-    {
-      key = key,
-      first = 0,
-      last = #value.lines,
-      lines = value.lines,
-      decorations = value.decorations,
-      coverage = value.coverage,
-      targets = value.targets,
-      target_order = value.target_order,
-      hit_order = value.hit_order,
-      scopes = value.scopes,
-      images = value.images,
-      source_ranges = value.source_ranges,
-      virtuals = value.virtuals,
-    },
+---@param first integer
+---@param revision? string|number
+---@return Applet.CompiledRegion
+local function compiled_region(value, key, first, revision)
+  return {
+    key = key,
+    revision = revision,
+    first = first,
+    last = first + #value.lines,
+    lines = value.lines,
+    decorations = value.decorations,
+    coverage = value.coverage,
+    targets = value.targets,
+    target_order = value.target_order,
+    hit_order = value.hit_order,
+    scopes = value.scopes,
+    images = value.images,
+    source_ranges = value.source_ranges,
+    virtuals = value.virtuals,
   }
+end
+
+---@param value Applet.Fragment
+---@param key string
+local function reset_regions(value, key)
+  value.regions = { compiled_region(value, key, 0) }
 end
 
 ---@param value Applet.Fragment
@@ -3565,6 +3573,201 @@ local function select_document(cache, key)
   cache.layers = selected and selected.layers or {}
 end
 
+---@param cache? Applet.PaneCompileCache
+---@param key? string
+---@param width_context Applet.TextWidthContext
+---@return Applet.PreparedCompileCache?
+local function prepare_cache(cache, key, width_context)
+  if cache then
+    applet_expect(type(cache) == "table", "compile.cache", "must be a table")
+    -- Native character widths apply to every retained document and layer.
+    if not util.equal(cache.width_context, width_context) then
+      cache.regions, cache.layers = {}, {}
+      cache.document_key, cache.documents = nil, nil
+      cache.width_context = width_context
+    end
+    select_document(cache, key)
+    cache.regions = cache.regions or {}
+    cache.layers = cache.layers or {}
+  end
+  ---@cast cache Applet.PreparedCompileCache?
+  return cache
+end
+
+---@class Applet.RegionPlan
+---@field active table<string, boolean>
+---@field all_revised boolean
+---@field stable_prefix integer
+---@field complete boolean
+---@field pending table<integer, Applet.PreparedRegion>
+
+---@param explicit Applet.RegionNode[]
+---@param key? string
+---@param document_shape Applet.DocumentShape
+---@param ctx Applet.PaneCompileContext
+---@param cache? Applet.PreparedCompileCache
+---@param previous? Applet.PaneLayout
+---@return Applet.RegionPlan
+local function plan_regions(explicit, key, document_shape, ctx, cache, previous)
+  local region_keys = {}
+  local all_revised = true
+  for index, region in ipairs(explicit) do
+    if not util.nonempty_string(region.key) then
+      fail(("tree.root.regions[%d].key"):format(index), "must be non-empty")
+    end
+    if region_keys[region.key] then
+      fail(("tree.root.regions[%d].key"):format(index), "must be unique")
+    end
+    region_keys[region.key] = true
+    if region.revision ~= nil then
+      local kind = type(region.revision)
+      if kind ~= "string" and kind ~= "number" then
+        fail(("tree.root.regions[%d].revision"):format(index), "must be a string or number")
+      end
+    else
+      all_revised = false
+    end
+  end
+
+  local can_retain = all_revised
+    and ctx.extent == "document"
+    and cache ~= nil
+    and type(previous) == "table"
+    and previous.cache_key == key
+    and type(previous.region_document) == "table"
+    and util.equal(previous.region_document.shape, document_shape)
+  local stable_prefix = 0
+  local retaining = can_retain
+  ---@type table<integer, Applet.PreparedRegion>
+  local prepared = {}
+  for index, region in ipairs(explicit) do
+    local cached = cache and cache.regions[region.key]
+    ---@type table<string, Applet.ImageDependency|'invalid'>?, Applet.ImageDependencyKeys?
+    local dependencies, dependencies_keys
+    ---@type Applet.RegionConstraints?, boolean?
+    local constraints, reusable
+    if cached and cached.revision == region.revision and cached.dependency_keys then
+      dependencies_keys = cached.dependency_keys
+      if
+        not next(dependencies_keys)
+        and cached.constraints
+        and cached.constraints.images == false
+        and same_region_base(cached.constraints, ctx)
+        and cached.fragment ~= nil
+      then
+        constraints = cached.constraints
+        reusable = true
+      else
+        dependencies = resolve_image_dependencies(dependencies_keys, ctx.images)
+      end
+    else
+      dependencies = {}
+      image_dependencies(region.child, ctx.images, dependencies, {})
+      dependencies_keys = dependency_keys(dependencies)
+    end
+    if not constraints then
+      constraints = region_constraints(ctx, (assert(dependencies)))
+      reusable = region.revision ~= nil
+        and cached
+        and cached.revision == region.revision
+        and same_constraints(cached.constraints, constraints)
+        and cached.fragment ~= nil
+    end
+    local prior = retaining and assert(previous).regions[index] or nil
+    if prior and prior.key == region.key and prior.revision == region.revision and reusable then
+      stable_prefix = index
+    else
+      retaining = false
+      prepared[index] = {
+        region = region,
+        cached = cached,
+        constraints = constraints,
+        dependencies_keys = dependencies_keys,
+        reusable = reusable,
+      }
+    end
+  end
+
+  return {
+    active = region_keys,
+    all_revised = all_revised,
+    stable_prefix = stable_prefix,
+    complete = can_retain and stable_prefix == #explicit and #assert(previous).regions == #explicit,
+    pending = prepared,
+  }
+end
+
+---@generic T
+---@param entries table<string, T>
+---@param active table<string, boolean>
+local function prune(entries, active)
+  for key in pairs(entries) do
+    if not active[key] then
+      entries[key] = nil
+    end
+  end
+end
+
+---@param descriptor Applet.PreparedRegion
+---@param index integer
+---@param ctx Applet.PaneCompileContext
+---@param cache? Applet.PreparedCompileCache
+---@param theme? Applet.CompileTheme
+---@param width_context Applet.TextWidthContext
+---@return Applet.Fragment, Applet.RegionCacheEntry?
+local function compile_region(descriptor, index, ctx, cache, theme, width_context)
+  local stats = ctx.stats
+  local region = descriptor.region
+  local path = ("tree.root.regions[%d]"):format(index)
+  ---@type Applet.Fragment
+  local child
+  ---@type Applet.RegionCacheEntry?
+  local cache_entry
+  if descriptor.reusable then
+    cache_entry = assert(descriptor.cached)
+    child = cache_entry.fragment
+    for image_key in pairs(cache_entry.image_keys) do
+      applet_expect(not ctx.image_keys[image_key], path, ("duplicate image key %q"):format(image_key))
+      ctx.image_keys[image_key] = true
+    end
+    if stats then
+      stats.region_reuses = stats.region_reuses + 1
+    end
+  else
+    validate_plain(region.child, path .. ".child", {})
+    local region_ctx = util.copy(ctx)
+    region_ctx.image_keys = {}
+    if cache and region.revision ~= nil then
+      region_ctx.text_cache = {
+        previous = descriptor.cached and descriptor.cached.texts or {},
+        current = {},
+        theme = theme,
+        width_context = width_context,
+      }
+    end
+    child = compile_node(region.child, region_ctx, path .. ".child")
+    for image_key in pairs(region_ctx.image_keys) do
+      applet_expect(not ctx.image_keys[image_key], path, ("duplicate image key %q"):format(image_key))
+      ctx.image_keys[image_key] = true
+    end
+    if stats then
+      stats.region_compilations = stats.region_compilations + 1
+    end
+    if region.revision ~= nil and cache then
+      cache_entry = {
+        revision = region.revision,
+        constraints = descriptor.constraints,
+        fragment = child,
+        image_keys = util.copy(region_ctx.image_keys),
+        dependency_keys = descriptor.dependencies_keys,
+        texts = region_ctx.text_cache and region_ctx.text_cache.current or nil,
+      }
+      cache.regions[region.key] = cache_entry
+    end
+  end
+  return child, cache_entry
+end
+
 ---@param opts Applet.PaneCompileOptions
 ---@return Applet.PaneLayout
 function M.compile(opts)
@@ -3625,21 +3828,8 @@ function M.compile(opts)
     "compile.retain_scene",
     "must be a boolean"
   )
-  local cache = opts.cache
   local width_context = opts.width_context or util.text_width_context()
-  if cache then
-    applet_expect(type(cache) == "table", "compile.cache", "must be a table")
-    -- Native character widths apply to every retained document and layer.
-    if not util.equal(cache.width_context, width_context) then
-      cache.regions, cache.layers = {}, {}
-      cache.document_key, cache.documents = nil, nil
-      cache.width_context = width_context
-    end
-    select_document(cache, tree.cache_key)
-    cache.regions = cache.regions or {}
-    cache.layers = cache.layers or {}
-  end
-  ---@cast cache Applet.PreparedCompileCache?
+  local cache = prepare_cache(opts.cache, tree.cache_key, width_context)
   local root = tree.root
   while root.type == "scope" do
     root = (root --[[@as Applet.ScopeNode]]).child
@@ -3666,97 +3856,14 @@ function M.compile(opts)
   if explicit then
     assert(document_shape)
     gap = integer(gap or 0, "tree.root.gap", 0)
-    local region_keys = {}
-    local active_cache = {}
-    local all_revised = true
-    for index, region in ipairs(explicit) do
-      if not util.nonempty_string(region.key) then
-        fail(("tree.root.regions[%d].key"):format(index), "must be non-empty")
-      end
-      if region_keys[region.key] then
-        fail(("tree.root.regions[%d].key"):format(index), "must be unique")
-      end
-      region_keys[region.key] = true
-      active_cache[region.key] = true
-      if region.revision ~= nil then
-        local kind = type(region.revision)
-        if kind ~= "string" and kind ~= "number" then
-          fail(("tree.root.regions[%d].revision"):format(index), "must be a string or number")
-        end
-      else
-        all_revised = false
-      end
-    end
-
     local previous = opts.previous
-    local can_retain = all_revised
-      and extent == "document"
-      and cache
-      and type(previous) == "table"
-      and previous.cache_key == tree.cache_key
-      and type(previous.region_document) == "table"
-      and util.equal(previous.region_document.shape, document_shape)
-    local stable_prefix = 0
-    local retaining = can_retain
-    ---@type table<integer, Applet.PreparedRegion>
-    local prepared = {}
-    for index, region in ipairs(explicit) do
-      local cached = cache and cache.regions[region.key]
-      ---@type table<string, Applet.ImageDependency|'invalid'>?, Applet.ImageDependencyKeys?
-      local dependencies, dependencies_keys
-      ---@type Applet.RegionConstraints?, boolean?
-      local constraints, reusable
-      if cached and cached.revision == region.revision and cached.dependency_keys then
-        dependencies_keys = cached.dependency_keys
-        if
-          not next(dependencies_keys)
-          and cached.constraints
-          and cached.constraints.images == false
-          and same_region_base(cached.constraints, ctx)
-          and cached.fragment ~= nil
-        then
-          constraints = cached.constraints
-          reusable = true
-        else
-          dependencies = resolve_image_dependencies(dependencies_keys, images)
-        end
-      else
-        dependencies = {}
-        image_dependencies(region.child, images, dependencies, {})
-        dependencies_keys = dependency_keys(dependencies)
-      end
-      if not constraints then
-        constraints = region_constraints(ctx, (assert(dependencies)))
-        reusable = region.revision ~= nil
-          and cached
-          and cached.revision == region.revision
-          and same_constraints(cached.constraints, constraints)
-          and cached.fragment ~= nil
-      end
-      local prior = retaining and assert(previous).regions[index] or nil
-      if prior and prior.key == region.key and prior.revision == region.revision and reusable then
-        stable_prefix = index
-      else
-        retaining = false
-        prepared[index] = {
-          region = region,
-          cached = cached,
-          constraints = constraints,
-          dependencies_keys = dependencies_keys,
-          reusable = reusable,
-        }
-      end
-    end
-
-    if can_retain and stable_prefix == #explicit and #assert(previous).regions == #explicit then
+    local plan = plan_regions(explicit, tree.cache_key, document_shape, ctx, cache, previous)
+    local stable_prefix = plan.stable_prefix
+    if plan.complete then
       assert(cache)
       assert(previous)
       count_document_reuse(stats)
-      for key in pairs(cache.regions) do
-        if not active_cache[key] then
-          cache.regions[key] = nil
-        end
-      end
+      prune(cache.regions, plan.active)
       value = util.copy(previous)
       value.chrome = compile_chrome(tree.chrome, theme)
       value.view = compile_view(tree, value.targets)
@@ -3771,7 +3878,7 @@ function M.compile(opts)
       return value
     end
 
-    if can_retain and stable_prefix > 0 then
+    if stable_prefix > 0 then
       value = retained_prefix(assert(previous), stable_prefix)
       count_document_reuse(stats)
       for image_key in pairs(value.images) do
@@ -3780,83 +3887,17 @@ function M.compile(opts)
     end
 
     for index = stable_prefix + 1, #explicit do
-      local descriptor = assert(prepared[index])
+      local descriptor = assert(plan.pending[index])
       local region = descriptor.region
-      local path = ("tree.root.regions[%d]"):format(index)
-      ---@type Applet.Fragment
-      local child
-      ---@type Applet.RegionCacheEntry?
-      local cache_entry
-      if descriptor.reusable then
-        cache_entry = assert(descriptor.cached)
-        child = cache_entry.fragment
-        for image_key in pairs(cache_entry.image_keys) do
-          applet_expect(not ctx.image_keys[image_key], path, ("duplicate image key %q"):format(image_key))
-          ctx.image_keys[image_key] = true
-        end
-        if stats then
-          stats.region_reuses = stats.region_reuses + 1
-        end
-      else
-        validate_plain(region.child, path .. ".child", {})
-        local region_ctx = util.copy(ctx)
-        region_ctx.image_keys = {}
-        if cache and region.revision ~= nil then
-          region_ctx.text_cache = {
-            previous = descriptor.cached and descriptor.cached.texts or {},
-            current = {},
-            theme = opts.theme,
-            width_context = width_context,
-          }
-        end
-        child = compile_node(region.child, region_ctx, path .. ".child")
-        for image_key in pairs(region_ctx.image_keys) do
-          applet_expect(not ctx.image_keys[image_key], path, ("duplicate image key %q"):format(image_key))
-          ctx.image_keys[image_key] = true
-        end
-        if stats then
-          stats.region_compilations = stats.region_compilations + 1
-        end
-        if region.revision ~= nil and cache then
-          cache_entry = {
-            revision = region.revision,
-            constraints = descriptor.constraints,
-            fragment = child,
-            image_keys = util.copy(region_ctx.image_keys),
-            dependency_keys = descriptor.dependencies_keys,
-            texts = region_ctx.text_cache and region_ctx.text_cache.current or nil,
-          }
-          cache.regions[region.key] = cache_entry
-        end
-      end
+      local child, cache_entry = compile_region(descriptor, index, ctx, cache, opts.theme, width_context)
       local first = append_region(value, child, gap, cache_entry)
-      local region_value = {
-        key = region.key,
-        revision = region.revision,
-        first = first,
-        last = first + #child.lines,
-        lines = child.lines,
-        decorations = child.decorations,
-        coverage = child.coverage,
-        targets = child.targets,
-        target_order = child.target_order,
-        hit_order = child.hit_order,
-        scopes = child.scopes,
-        images = child.images,
-        source_ranges = child.source_ranges,
-        virtuals = child.virtuals,
-      }
-      value.regions[#value.regions + 1] = region_value
+      value.regions[#value.regions + 1] = compiled_region(child, region.key, first, region.revision)
     end
     if cache then
-      for key in pairs(cache.regions) do
-        if not active_cache[key] then
-          cache.regions[key] = nil
-        end
-      end
+      prune(cache.regions, plan.active)
     end
     add_root_scopes(value, wrappers)
-    value.region_document = all_revised
+    value.region_document = plan.all_revised
         and {
           shape = document_shape,
           changed_first = stable_prefix + 1,
@@ -3866,32 +3907,11 @@ function M.compile(opts)
     if stats then
       stats.region_compilations = stats.region_compilations + 1
     end
-    local child = compile_node(tree.root, ctx, "tree.root")
-    value = child
-    value.regions = {}
-    local key = tree.root.key
-    value.regions[1] = {
-      key = key,
-      first = 0,
-      last = #value.lines,
-      lines = value.lines,
-      decorations = value.decorations,
-      coverage = value.coverage,
-      targets = value.targets,
-      target_order = value.target_order,
-      hit_order = value.hit_order,
-      scopes = value.scopes,
-      images = value.images,
-      source_ranges = value.source_ranges,
-      virtuals = value.virtuals,
-    }
+    value = compile_node(tree.root, ctx, "tree.root")
+    reset_regions(value, tree.root.key)
   end
   if cache then
-    for key in pairs(cache.layers) do
-      if not ctx.active_layer_cache[key] then
-        cache.layers[key] = nil
-      end
-    end
+    prune(cache.layers, ctx.active_layer_cache)
   end
   if extent == "viewport" then
     value = apply_viewport_overflow(value, tree.root, ctx, (assert(height)))

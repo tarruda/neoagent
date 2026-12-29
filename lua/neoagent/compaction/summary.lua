@@ -1,6 +1,7 @@
-local request_preparation = require("neoagent.api.request_preparation")
 local async = require("neoagent.async")
 local plan = require("neoagent.compaction.plan")
+local request_estimate = require("neoagent.api.request_estimate")
+local request_preparation = require("neoagent.api.request_preparation")
 local tree = require("neoagent.session_tree")
 local util = require("neoagent.util")
 
@@ -368,7 +369,7 @@ end
 function M.generate(run, model, model_options, phase)
   model_options._turn = model_options._turn or run
   model_options._preparation = model_options._preparation or request_preparation.new()
-  local tokens = require("neoagent.api.request_estimate").request(model, model_options) + 32
+  local tokens = request_estimate.request(model, model_options) + 32
   for _, message in ipairs(model_options.messages) do
     if (message.role == "user" or message.role == "toolResult") and type(message.content) == "table" then
       for _, block in ipairs(message.content) do

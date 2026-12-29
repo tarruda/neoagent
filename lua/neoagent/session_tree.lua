@@ -588,12 +588,63 @@ function M.prepare_entry(opts)
   return util.copy(entry)
 end
 
----@class Neoagent.ValidatedJournal
+---@class Neoagent.Journal
 ---@field entries Neoagent.JournalEntry[]
 ---@field by_id Neoagent.JournalIndex
 ---@field leaf_id? string
+
+---@class Neoagent.ValidatedJournal: Neoagent.Journal
 ---@field _linkage Neoagent.MessageLinkage
 ---@field _linkage_leaf? string The path whose linkage is cached, independently of the selected leaf.
+
+-- Transfer a validated journal without retaining the reader's linkage cache.
+---@param validated? Neoagent.ValidatedJournal
+---@return Neoagent.Journal
+function M.journal(validated)
+  if not validated then
+    return { entries = {}, by_id = {} }
+  end
+  return { entries = validated.entries, by_id = validated.by_id, leaf_id = validated.leaf_id }
+end
+
+---@param bytes? integer
+---@return string
+function M.random_id(bytes)
+  return (
+    assert(vim.uv.random(bytes or 8)):gsub(".", function(char)
+      return string.format("%02x", char:byte())
+    end)
+  )
+end
+
+---@param journal Neoagent.Journal
+---@param entry_type "message"|"compaction"|"leaf"
+---@param values? table<string, unknown>
+---@return Neoagent.JournalEntry?, string?
+function M.next_entry(journal, entry_type, values)
+  return M.prepare_entry({
+    type = entry_type,
+    id = M.random_id(),
+    parent_id = journal.leaf_id or vim.NIL,
+    created_at = util.now_ms(),
+    payload = values,
+    by_id = journal.by_id,
+  })
+end
+
+-- Take ownership of an already validated entry. The store decides when a
+-- write is durable enough to publish; the tree only updates the journal.
+---@param journal Neoagent.Journal
+---@param entry Neoagent.JournalEntry
+function M.commit_entry(journal, entry)
+  journal.entries[#journal.entries + 1] = entry
+  journal.by_id[entry.id] = entry
+  if entry.type == "leaf" then
+    journal.leaf_id = entry.target_id ~= vim.NIL and entry.target_id or nil
+  else
+    journal.leaf_id = entry.id
+  end
+end
 
 ---@return Neoagent.ValidatedJournal
 function M.new_journal()
@@ -681,19 +732,13 @@ function M.index_entry(journal, entry)
   else
     owned = util.copy(entry)
   end
-  journal.entries[#journal.entries + 1] = owned
-  journal.by_id[entry.id] = owned
+  M.commit_entry(journal, owned)
   if update then
     journal._linkage = linkage.commit(update)
     journal._linkage_leaf = entry.id
   elseif entry.type == "compaction" then
     journal._linkage = {}
     journal._linkage_leaf = entry.id
-  end
-  if entry.type == "leaf" then
-    journal.leaf_id = entry.target_id ~= vim.NIL and entry.target_id or nil
-  else
-    journal.leaf_id = entry.id
   end
   return true
 end
@@ -743,11 +788,17 @@ local function indexed_path(by_id, leaf_id, borrowed)
   return result
 end
 
----@param by_id Neoagent.JournalIndex
----@param leaf_id? string|vim.NIL
+-- Omitting the argument follows the selected leaf; explicit nil selects the root.
+---@param journal Neoagent.Journal
+---@param ... string|nil|vim.NIL
 ---@return Neoagent.JournalEntry[]?, string?
-function M.indexed_path(by_id, leaf_id)
-  return indexed_path(by_id, leaf_id)
+function M.journal_path(journal, ...)
+  ---@type string|vim.NIL|nil
+  local leaf = journal.leaf_id
+  if select("#", ...) > 0 then
+    leaf = select(1, ...)
+  end
+  return indexed_path(journal.by_id, leaf)
 end
 
 ---@param entries Neoagent.JournalEntry[]
@@ -787,13 +838,11 @@ end
 ---@param path Neoagent.JournalEntry[]
 ---@return integer?
 local function latest_compaction(path)
-  local selected
-  for index, entry in ipairs(path) do
-    if entry.type == "compaction" then
-      selected = index
+  for index = #path, 1, -1 do
+    if path[index].type == "compaction" then
+      return index
     end
   end
-  return selected
 end
 
 ---@param path Neoagent.JournalEntry[]
@@ -845,7 +894,7 @@ local function retained_before(path, compaction_index)
     -- The latest checkpoint already incorporates older summaries. Only the
     -- retained journal messages belong beside it in the active projection.
     if keeping and entry.type ~= "compaction" then
-      result[#result + 1] = util.copy(entry)
+      result[#result + 1] = entry
     end
   end
   return result
@@ -868,9 +917,8 @@ end
 
 ---@param path Neoagent.JournalEntry[]
 ---@param compaction_index integer
----@param request boolean
 ---@return Neoagent.JournalEntry[]
-local function native_retained_before(path, compaction_index, request)
+local function native_retained_before(path, compaction_index)
   local compaction = path[compaction_index]
   ---@cast compaction Neoagent.CompactionEntry
   local selected = assert(compaction.retained_users)
@@ -880,34 +928,35 @@ local function native_retained_before(path, compaction_index, request)
     local entry = assert(path[index])
     local retained = selected[next_index]
     if retained and entry.id == retained.entry_id then
-      local copy = util.copy(entry) --[[@as Neoagent.MessageEntry]]
-      if request and retained.text_chars ~= nil then
+      if retained.text_chars ~= nil then
+        local copy = util.copy(entry) --[[@as Neoagent.MessageEntry]]
         truncate_user_text(copy.message --[[@as Neoagent.UserMessage]], retained.text_chars)
+        entry = copy
       end
-      result[#result + 1] = copy
+      result[#result + 1] = entry
       next_index = next_index + 1
     end
   end
   return result
 end
 
+-- Borrow entries until the public projection is copied or normalized.
 ---@param path Neoagent.JournalEntry[]
----@param request boolean
 ---@return Neoagent.JournalEntry[]
-local function compacted_entries(path, request)
+local function compacted_entries(path)
   local compaction_index = latest_compaction(path)
   if not compaction_index then
-    return util.copy(path)
+    return path
   end
-  local compaction = util.copy(assert(path[compaction_index]))
-  local result = compaction.native and native_retained_before(path, compaction_index, request) or { compaction }
+  local compaction = assert(path[compaction_index])
+  local result = compaction.native and native_retained_before(path, compaction_index) or { compaction }
   if compaction.native then
     result[#result + 1] = compaction
   else
     vim.list_extend(result, retained_before(path, compaction_index))
   end
   for index = compaction_index + 1, #path do
-    result[#result + 1] = util.copy(path[index])
+    result[#result + 1] = path[index]
   end
   return result
 end
@@ -915,7 +964,7 @@ end
 ---@param path Neoagent.JournalEntry[]
 ---@return Neoagent.JournalEntry[]
 function M.context_entries(path)
-  return compacted_entries(path, true)
+  return util.copy(compacted_entries(path))
 end
 
 ---@class Neoagent.TranscriptHistory
@@ -1005,7 +1054,7 @@ end
 ---@param context_only? boolean
 ---@return Neoagent.ProjectionMessage[]
 function M.messages(entries, context_only)
-  local source = context_only and M.context_entries(entries) or entries
+  local source = context_only and compacted_entries(entries) or entries
   local result = {}
   for _, entry in ipairs(source) do
     vim.list_extend(result, M.entry_messages(entry))
@@ -1059,16 +1108,24 @@ end
 
 ---@param path Neoagent.JournalEntry[]
 ---@return Neoagent.RequestMessage[]
-function M.context_messages(path)
+local function request_messages(path)
   local result = {}
-  for _, entry in ipairs(M.context_entries(path)) do
-    if entry.type == "compaction" and entry.native then
-      result[#result + 1] = util.copy(entry.native)
-    else
+  for _, entry in ipairs(compacted_entries(path)) do
+    if entry.type == "message" then
+      result[#result + 1] = entry.message
+    elseif entry.type == "compaction" and entry.native then
+      result[#result + 1] = entry.native
+    elseif entry.type == "compaction" then
       vim.list_extend(result, M.to_llm(M.entry_messages(entry)))
     end
   end
   return result
+end
+
+---@param path Neoagent.JournalEntry[]
+---@return Neoagent.RequestMessage[]
+function M.context_messages(path)
+  return util.copy(request_messages(path))
 end
 
 -- Select the active projection before copying entries. Historical journal
@@ -1114,7 +1171,7 @@ function M.compaction_projector(path)
       return nil, util.error("session", "Invalid compaction", err)
     end
     prospective[length + 1] = entry
-    local messages, message_err = semantic_message.normalize_request_list(M.context_messages(prospective))
+    local messages, message_err = semantic_message.normalize_request_list(request_messages(prospective))
     if not messages then
       return nil, util.error("session", "Invalid compacted context", message_err)
     end

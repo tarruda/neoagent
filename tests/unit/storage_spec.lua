@@ -16,7 +16,6 @@ local original_open_regular = fs.open_regular
 local original_file_lock_new = file_lock.new
 local original_entry_messages = tree.entry_messages
 local original_tree_messages = tree.messages
-local original_indexed_path = tree.indexed_path
 local original_indexed_projection = tree.indexed_projection
 local original_uv_open = vim.uv.fs_open
 local original_uv_write = vim.uv.fs_write
@@ -85,7 +84,6 @@ describe("neoagent.storage", function()
     file_lock.new = original_file_lock_new
     tree.entry_messages = original_entry_messages
     tree.messages = original_tree_messages
-    tree.indexed_path = original_indexed_path
     tree.indexed_projection = original_indexed_projection
     vim.uv.fs_open = original_uv_open
     vim.uv.fs_write = original_uv_write
@@ -1131,7 +1129,7 @@ describe("neoagent.storage", function()
     dirs[#dirs + 1] = directory
     local store = storage.new({ directory = directory, cwd = directory })
     assert(store:append({ role = "user", content = "message" }))
-    store._leaf_id = "unavailable"
+    store._journal.leaf_id = "unavailable"
 
     local path, path_err = store:path()
     assert.is_nil(path)

@@ -22,14 +22,6 @@ local M = {}
 ---@field agents? (Neoagent.Agent|Neoagent.AgentAdoption)[]
 ---@field active? Neoagent.Agent|integer
 
----@class Neoagent.AppletFromAgentsOptions
----@field agents Neoagent.Agent[]
----@field active? Neoagent.Agent|integer
----@field ui? Neoagent.UIConfigInput
----@field _view? fun(options: Neoagent.ViewOptions): Neoagent.View
----@field host? Neoagent.ViewHostFactory
----@field provider_shell? Neoagent.ProviderShell
-
 ---@class Neoagent.AgentConstructionOptions
 ---@field workspace? string
 ---@field restore_session_selection? boolean
@@ -129,6 +121,11 @@ end
 ---@return Neoagent.NeoagentApplet
 local function create(opts)
   opts = opts or {}
+  local agents = opts.agents or {}
+  local active = opts.active
+  if type(active) == "number" then
+    assert(agents[active], "Active Agent index is out of range")
+  end
   local profiles, profile_order = validate_profiles(opts.profiles or {}, opts.default_profile)
   assert(#profile_order == 0 or opts.snapshot, "Profile composition requires a shared configuration snapshot")
   local config = require("neoagent.config")
@@ -165,7 +162,7 @@ local function create(opts)
   }, NeoagentApplet)
   ---@type (fun())[]
   local adoption_rollbacks = {}
-  for _, entry in ipairs(opts.agents or {}) do
+  for _, entry in ipairs(agents) do
     local explicit = type(entry) == "table" and rawget(entry, "agent") ~= nil
     local adopted, value, rollback = pcall(function()
       if explicit then
@@ -190,20 +187,14 @@ local function create(opts)
     end
     adoption_rollbacks[#adoption_rollbacks + 1] = rollback
   end
-  if opts.active then
-    local agent = opts.active
-    if type(agent) == "number" then
-      agent = assert(self.agent_order[agent], "Active Agent index is out of range")
-    end
-    if agent then
-      local record = self.records[agent:id()]
-      self.selected = record and record.applet or nil
-      self.last_id = record and agent:id() or nil
-    end
-  elseif self.agent_order[1] then
-    local agent = self.agent_order[1]
-    self.selected = self.records[agent:id()].applet
-    self.last_id = agent:id()
+  if type(active) == "number" then
+    active = self.agent_order[active]
+  end
+  local agent = active or self.agent_order[1]
+  if agent then
+    local record = self.records[agent:id()]
+    self.selected = record and record.applet or nil
+    self.last_id = record and record.id or nil
   end
   return self
 end
@@ -1240,25 +1231,15 @@ function NeoagentApplet:_publish_draft_candidate(applet, candidate, selection_ch
   local profile = candidate.profile
   local selected = candidate.config.default_model
   local rendered, failure = pcall(function()
-    local previous, resolved = draft:snapshot(), candidate
-    -- Reuse the realized presentation dependency while its accepted recipe is
-    -- unchanged. Public setters record intent in the composition before this.
-    local retain_renderer = profile.id == draft.profile.id
-      and previous.config.ui.style == resolved.config.ui.style
-      and previous.renderer == resolved.renderer
-      and previous.renderer_factory == resolved.renderer_factory
-    local presentation = require("neoagent.profiles.composition").presentation(
-      resolved,
-      retain_renderer and { renderer = applet.renderer } or nil
-    )
+    local presentation = draft:presentation(candidate)
     local presented, present_err = applet:publish_draft(self, {
       profile = profile.id,
-      label = resolved.config.name or profile.label,
+      label = candidate.config.name or profile.label,
       config = presentation.config,
       renderer = presentation.renderer,
-      persistence = resolved.config.persistence,
+      persistence = candidate.config.persistence,
       context = {
-        position = resolved.config.ui.position,
+        position = candidate.config.ui.position,
         model = selected and selected.provider .. "/" .. selected.model or "no model",
         thinking = candidate.config.default_thinking_level,
       },
@@ -1486,7 +1467,7 @@ function NeoagentApplet:_select_unbound_model(applet)
     end, values)
   end
   local draft = self:_owned_draft(applet)
-  local configured = draft:snapshot().config
+  local configured = draft.accepted.config
   local supported_apis = draft:model_apis()
   local choices, err = models.available(configured, resources.auth, resources.runtimes or {}, supported_apis)
   if not choices then
@@ -1839,7 +1820,7 @@ function NeoagentApplet:_resume_choices()
   end
   for _, draft in pairs(self.drafts_by_key) do
     if draft:is_active() and draft.workspace == root then
-      destination(draft:snapshot().config.persistence)
+      destination(draft.accepted.config.persistence)
     end
   end
   for _, agent in ipairs(self.agent_order) do
@@ -2201,30 +2182,6 @@ function NeoagentApplet:destroy()
   if self.resources and type(self.resources.destroy) == "function" then
     self.resources:destroy()
   end
-end
-
----@param opts Neoagent.AppletFromAgentsOptions
----@return Neoagent.NeoagentApplet
-function M._from_agents(opts)
-  opts = opts or {}
-  assert(type(opts.agents) == "table" and #opts.agents > 0, "Neoagent Applet requires Agents")
-  local entries = {}
-  for _, agent in ipairs(opts.agents) do
-    assert_agent(agent)
-    entries[#entries + 1] = {
-      agent = agent,
-      ui = opts.ui,
-      view = opts._view,
-      host = opts.host,
-    }
-  end
-  local result = create({
-    profiles = {},
-    agents = entries,
-    active = opts.active,
-    provider_shell = opts.provider_shell,
-  })
-  return result
 end
 
 M.new = create

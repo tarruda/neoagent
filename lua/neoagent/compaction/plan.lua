@@ -428,6 +428,10 @@ function M.prepare_local(options, assemble)
   if not selection and evaluation.tokens <= evaluation.input_limit then
     return nil, err
   end
+  local system_prompt = options.system_prompt
+  if not options.prepare_request then
+    request_preparation.validate_system_prompt(system_prompt)
+  end
   local project = tree.compaction_projector(options.path)
   for _ = 1, #options.path + 1 do
     if not selection then
@@ -442,17 +446,23 @@ function M.prepare_local(options, assemble)
     if not projected then
       return nil, projection_err
     end
-    local request = require("neoagent.api.request_preparation").project(
-      options.prepare_request,
-      projected,
-      options.system_prompt,
-      options.tools or {},
-      options.model_options and options.model_options.files
-    )
+    -- The tree already normalized this candidate. Only a custom projection
+    -- can change what the model sees before estimation.
+    local prompt = system_prompt
+    if options.prepare_request then
+      local request = request_preparation.project(
+        options.prepare_request,
+        projected,
+        prompt,
+        options.tools or {},
+        options.model_options and options.model_options.files
+      )
+      projected, prompt = request.messages, request.system_prompt
+    end
     local fixed = M.request_tokens(
       options.model,
-      request.messages,
-      request.system_prompt,
+      projected,
+      prompt,
       options.tools,
       options.model_options
     ) + 32

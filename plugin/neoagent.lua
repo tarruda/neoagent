@@ -124,7 +124,12 @@ vim.api.nvim_create_user_command("NeoagentModel", function(opts)
 end, { nargs = "?" })
 vim.api.nvim_create_user_command("NeoagentThinking", function(opts)
   local neoagent = require("neoagent")
-  local level = opts.args == "" and neoagent.cycle_thinking_level() or neoagent.set_thinking_level(opts.args)
+  local level
+  if opts.args == "" then
+    level = neoagent.cycle_thinking_level()
+  else
+    level = neoagent.set_thinking_level(opts.args)
+  end
   if level then
     neoagent.open()
   end

@@ -408,6 +408,41 @@ describe("shared provider file lifecycle", function()
     assert.are.same({}, f.records)
   end)
 
+  for _, phase in ipairs({ "readiness", "completion" }) do
+    it("fails the " .. phase .. " wait if its deadline timer cannot start", function()
+      local producer = async.run(function()
+        async.await(function() end)
+        return { ok = true }
+      end)
+      local new_timer, closed = vim.uv.new_timer, false
+      vim.uv.new_timer = function()
+        return {
+          start = function() return nil, "deadline timer failed" end,
+          stop = function() end,
+          is_closing = function() return closed end,
+          close = function() closed = true end,
+        }
+      end
+      local run = async.run(function()
+        local deadline = waiting.now() + 1000
+        if phase == "completion" then
+          return waiting.completed(producer, deadline, waiting.now)
+        end
+        waiting.until_ready(function() return false end, deadline)
+        return { ok = true }
+      end)
+      vim.uv.new_timer = new_timer
+      local result, cancelled = run:result(), producer:is_cancelled()
+      run:cancel()
+      producer:cancel()
+      wait(run)
+      wait(producer)
+      assert.matches("deadline timer failed", assert(assert(result).error).message)
+      assert.is_true(closed)
+      assert.is_false(cancelled)
+    end)
+  end
+
   it("ignores a queued preparation check after native timer cancellation", function()
     local calls = 0
     local run = async.run(function()

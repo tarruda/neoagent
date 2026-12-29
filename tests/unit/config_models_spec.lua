@@ -97,9 +97,13 @@ local function invalid_config(invalid)
 end
 
 describe("neoagent configuration and model resolution", function()
-  it("extends resolved providers without restoring removals or repeating catalog transforms", function()
+  it("borrows resolved providers and isolates mutable Agent settings", function()
     local configured = config.resolve({ providers = { openai = false } })
-    local extended = config.extend(configured, { ui = { position = "left" } })
+    local extended = config.for_agent(configured, { ui = { position = "left" } })
+    assert.are.equal(configured.providers, extended.providers)
+    assert.are_not.equal(configured.ui, extended.ui)
+    extended.persistence.enabled = not configured.persistence.enabled
+    assert.are_not.equal(extended.persistence.enabled, configured.persistence.enabled)
     assert.is_nil(extended.providers.openai)
     local transform = assert(extended.providers["openai-codex"]).catalog.transform_model
     assert(transform)
@@ -109,19 +113,9 @@ describe("neoagent configuration and model resolution", function()
     assert.are.same({ off = {}, high = {
       body = { include = { "reasoning.encrypted_content" }, reasoning = { summary = "auto", effort = "high" } },
     } }, transformed.thinking)
-    local again = config.extend(extended, {})
-    assert.are.same(extended.providers, again.providers)
-    local added = config.extend(
-      again,
-      {
-        providers = {
-          synthetic = { api = "openai-responses", base_url = "https://example.test", models = { test = {} } },
-        },
-      }
-    )
-    assert.is_not_nil(added.providers.synthetic)
-    assert.is_nil(added.providers.openai)
-    assert.is_nil(again.providers.synthetic)
+    assert.has_error(function()
+      config.for_agent(extended, { providers = { anthropic = false } })
+    end)
   end)
 
   it("owns default snapshots without requiring configuration input", function()

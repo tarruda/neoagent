@@ -2,6 +2,32 @@ local assert = require("luassert")
 local async = require("neoagent.async")
 
 describe("neoagent.async", function()
+  it("closes the timer and fails the run if an editor yield cannot start", function()
+    local new_timer, closed = vim.uv.new_timer, false
+    vim.uv.new_timer = function()
+      return {
+        start = function() return nil, "timer start failed" end,
+        stop = function() end,
+        is_closing = function() return closed end,
+        close = function() closed = true end,
+      }
+    end
+    local run = async.run(function()
+      async.yield()
+      return { ok = true }
+    end)
+    vim.uv.new_timer = new_timer
+    local result = run:result()
+    if not result then
+      run:cancel()
+      assert(vim.wait(1000, function() return run:is_done() end))
+    end
+    local err = assert(assert(result).error)
+    assert.are.equal("async", err.kind)
+    assert.matches("timer start failed", err.message)
+    assert.is_true(closed)
+  end)
+
   it("releases completed and failed Runs after their callers drop them", function()
     local retained = setmetatable({}, { __mode = "v" })
     local function finish()

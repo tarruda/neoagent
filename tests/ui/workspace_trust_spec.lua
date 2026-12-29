@@ -332,7 +332,7 @@ describe("neoagent workspace trust UI", function()
       workspace_trust = policy,
     })
     custom_agents[#custom_agents + 1] = agent
-    local window = neoagent._new_applet({ agents = { agent } })
+    local window = require("neoagent.applet").new({ agents = { agent } })
     custom_windows[#custom_windows + 1] = window
     policy:attach({
       close = function() assert(agent:applet()):close() end,

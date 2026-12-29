@@ -83,13 +83,11 @@ describe("neoagent provider credential ownership", function()
     assert.is_not_matches("ambient%-secret", assert(failed.error).message)
   end)
 
-  it("fails ambient resolution closed and identifies shared methods", function()
+  it("fails ambient resolution closed", function()
     local value = credentials({
       auth = "shared",
       api_key = function() error("resolver failed") end,
     }, false)
-    assert.is_true(value:uses_method("shared"))
-    assert.is_false(value:uses_method("other"))
     local ok, err = pcall(value.ambient_api_key, value)
     assert.is_false(ok)
     assert.matches("environment credential", rawget(err, "message"))
@@ -132,8 +130,6 @@ describe("neoagent provider credential ownership", function()
     }, value:state())
     assert.are.equal("dashboard", inspected)
     assert.is_nil(value:ambient_api_key())
-    assert.is_true(value:uses_method("inference"))
-    assert.is_true(value:uses_method("dashboard"))
 
     function manager:credential_status() return "missing" end
     local state = value:state()

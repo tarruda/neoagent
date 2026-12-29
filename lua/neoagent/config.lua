@@ -317,19 +317,24 @@ local defaults = {
   _view = nil,
 }
 
-local input_fields = {
+-- These construct shared owners and cannot change with a profile or draft.
+local composition_fields = {
   profile = true,
   default_profile = true,
   default_registry = true,
+  providers = true,
+  auth = true,
+  recording = true,
+  _apis = true,
+}
+
+local agent_fields = {
   shell_timeout = true,
   sandbox = true,
   workspace_trust = true,
   default_thinking_level = true,
   default_model = true,
-  providers = true,
-  auth = true,
   persistence = true,
-  recording = true,
   agent_instructions = true,
   skills = true,
   retry = true,
@@ -340,7 +345,6 @@ local input_fields = {
   web_search = true,
   system_prompt = true,
   decorate_tool = true,
-  _apis = true,
   _view = true,
 }
 
@@ -496,17 +500,8 @@ end
 
 ---@generic C
 ---@param opts Neoagent.Config<C>
-local function validate(opts)
+local function validate_agent(opts)
   assert(opts.name == nil or (type(opts.name) == "string" and opts.name ~= ""), "name must be a non-empty string")
-  assert(type(opts.default_registry) == "boolean", "default_registry must be boolean")
-  assert(
-    type(opts.default_profile) == "function" or type(opts.default_profile) == "string" and opts.default_profile ~= "",
-    "default_profile must be a Profile ID or selector"
-  )
-  assert(
-    opts.profile == nil or type(opts.profile) == "string" and opts.profile ~= "",
-    "profile must identify a Profile"
-  )
   assert(
     opts.shell_timeout == false
       or type(opts.shell_timeout) == "number"
@@ -540,7 +535,6 @@ local function validate(opts)
     )
     assert(model_config.safe_id(opts.default_model.model), "default_model.model must be safe non-empty text")
   end
-  assert(type(opts.providers) == "table", "providers must be a table")
   assert(type(opts.retry) == "table", "retry must be a table")
   assert(type(opts.retry.enabled) == "boolean", "retry.enabled must be boolean")
   assert(
@@ -572,6 +566,47 @@ local function validate(opts)
       )
     end
   end
+  assert(type(opts.persistence) == "table", "persistence must be a table")
+  assert(type(opts.persistence.enabled) == "boolean", "persistence.enabled must be boolean")
+  assert(type(opts.persistence.workspace_settings) == "boolean", "persistence.workspace_settings must be boolean")
+  assert(
+    type(opts.persistence.directory) == "string" and opts.persistence.directory ~= "",
+    "persistence.directory is required"
+  )
+  assert(
+    opts.agent_instructions == false or type(opts.agent_instructions) == "table",
+    "agent_instructions must be a table or false"
+  )
+  if opts.agent_instructions then
+    string_list(opts.agent_instructions.global_files, "agent_instructions.global_files")
+    string_list(opts.agent_instructions.project_filenames, "agent_instructions.project_filenames")
+  end
+  assert(opts.skills == false or type(opts.skills) == "table", "skills must be a table or false")
+  if opts.skills then
+    string_list(opts.skills.global_dirs, "skills.global_dirs")
+    string_list(opts.skills.project_dirs, "skills.project_dirs")
+  end
+  validate_ui(opts.ui)
+  if opts.web_search then
+    require("neoagent.web_search").validate_options(opts.web_search)
+  end
+  agent_loop.validate_toolset(opts.tools or {})
+  assert(opts.decorate_tool == nil or type(opts.decorate_tool) == "function", "decorate_tool must be a function")
+  if opts.system_prompt ~= nil then
+    assert(
+      type(opts.system_prompt) == "string" or type(opts.system_prompt) == "function",
+      "system_prompt must be a string or function"
+    )
+  end
+  if opts._view ~= nil then
+    assert(type(opts._view) == "function", "_view must be a function")
+  end
+end
+
+---@generic C
+---@param opts Neoagent.Config<C>
+local function validate_providers(opts)
+  assert(type(opts.providers) == "table", "providers must be a table")
   for id, provider in pairs(opts.providers) do
     assert(
       model_config.safe_provider_id(id) and type(provider) == "table",
@@ -753,6 +788,22 @@ local function validate(opts)
       end
     end
   end
+end
+
+---@generic C
+---@param opts Neoagent.Config<C>
+local function validate(opts)
+  validate_agent(opts)
+  validate_providers(opts)
+  assert(type(opts.default_registry) == "boolean", "default_registry must be boolean")
+  assert(
+    type(opts.default_profile) == "function" or type(opts.default_profile) == "string" and opts.default_profile ~= "",
+    "default_profile must be a Profile ID or selector"
+  )
+  assert(
+    opts.profile == nil or type(opts.profile) == "string" and opts.profile ~= "",
+    "profile must identify a Profile"
+  )
   assert(type(opts._apis) == "table", "_apis must be a table")
   for name, factory in pairs(opts._apis) do
     assert(type(name) == "string" and type(factory) == "function", "_apis must contain functions")
@@ -817,13 +868,6 @@ local function validate(opts)
       end
     end
   end
-  assert(type(opts.persistence) == "table", "persistence must be a table")
-  assert(type(opts.persistence.enabled) == "boolean", "persistence.enabled must be boolean")
-  assert(type(opts.persistence.workspace_settings) == "boolean", "persistence.workspace_settings must be boolean")
-  assert(
-    type(opts.persistence.directory) == "string" and opts.persistence.directory ~= "",
-    "persistence.directory is required"
-  )
   assert(type(opts.recording) == "table" and not util.is_list(opts.recording), "recording must be a table")
   for key in pairs(opts.recording) do
     assert(
@@ -844,47 +888,7 @@ local function validate(opts)
     type(opts.recording.directory) == "string" and opts.recording.directory ~= "",
     "recording.directory is required"
   )
-  assert(
-    opts.agent_instructions == false or type(opts.agent_instructions) == "table",
-    "agent_instructions must be a table or false"
-  )
-  if opts.agent_instructions then
-    string_list(opts.agent_instructions.global_files, "agent_instructions.global_files")
-    string_list(opts.agent_instructions.project_filenames, "agent_instructions.project_filenames")
-  end
-  assert(opts.skills == false or type(opts.skills) == "table", "skills must be a table or false")
-  if opts.skills then
-    string_list(opts.skills.global_dirs, "skills.global_dirs")
-    string_list(opts.skills.project_dirs, "skills.project_dirs")
-  end
-  validate_ui(opts.ui)
-  if opts.web_search then
-    require("neoagent.web_search").validate_options(opts.web_search)
-  end
-  agent_loop.validate_toolset(opts.tools or {})
-  assert(opts.decorate_tool == nil or type(opts.decorate_tool) == "function", "decorate_tool must be a function")
-  if opts.system_prompt ~= nil then
-    assert(
-      type(opts.system_prompt) == "string" or type(opts.system_prompt) == "function",
-      "system_prompt must be a string or function"
-    )
-  end
-  if opts._view ~= nil then
-    assert(type(opts._view) == "function", "_view must be a function")
-  end
 end
-
--- These settings construct shared owners and cannot change with an Agent
--- recipe or a draft. Profile defaults and draft patches contain Agent settings.
-local composition_fields = {
-  providers = true,
-  auth = true,
-  recording = true,
-  _apis = true,
-  default_registry = true,
-  default_profile = true,
-  profile = true,
-}
 
 -- Normalize public UI input into copied settings and one borrowed dependency.
 -- Accepted compositions and presentation owners retain these separately.
@@ -947,44 +951,29 @@ local function merge_values(base, overrides)
 end
 
 ---@generic C
+---@overload fun(options: Neoagent.Config<C>): Neoagent.AgentSettings<C>
+---@param options Neoagent.ConfigInput<C>|Neoagent.Config<C>
+---@return Neoagent.ConfigInput<C>
+local function select_agent_fields(options)
+  local result = {}
+  for key in pairs(agent_fields) do
+    result[key] = options[key]
+  end
+  return result
+end
+
+---@generic C
 ---@param options? Neoagent.ConfigInput<C>|Neoagent.Config<C>
 ---@return Neoagent.ConfigInput<C>
 function M.agent_options(options)
-  if options == nil then
-    return {}
-  end
-  local result = {}
-  for key, value in pairs(options) do
-    if not composition_fields[key] then
-      result[key] = value
-    end
-  end
-  return M.copy(result)
+  return M.copy(select_agent_fields(options or {}))
 end
 
 ---@generic C
 ---@param configured Neoagent.Config<C>
 ---@return Neoagent.AgentSettings<C>
 function M.agent_settings(configured)
-  return M.copy({
-    name = configured.name,
-    shell_timeout = configured.shell_timeout,
-    sandbox = configured.sandbox,
-    workspace_trust = configured.workspace_trust,
-    default_thinking_level = configured.default_thinking_level,
-    default_model = configured.default_model,
-    persistence = configured.persistence,
-    agent_instructions = configured.agent_instructions,
-    skills = configured.skills,
-    retry = configured.retry,
-    compaction = configured.compaction,
-    ui = configured.ui,
-    tools = configured.tools,
-    web_search = configured.web_search,
-    decorate_tool = configured.decorate_tool,
-    system_prompt = configured.system_prompt,
-    _view = configured._view,
-  })
+  return M.copy(select_agent_fields(configured))
 end
 
 ---@param options table
@@ -998,7 +987,7 @@ function M.validate_agent_options(options)
       not composition_fields[key],
       key .. " belongs to top-level composition, not Profile defaults or draft options"
     )
-    assert(input_fields[key], "unsupported setting: " .. tostring(key))
+    assert(agent_fields[key], "unsupported setting: " .. tostring(key))
   end
 end
 
@@ -1028,7 +1017,7 @@ local function merge(base, opts)
   opts = opts or {}
   assert(type(opts) == "table" and (next(opts) == nil or not util.is_list(opts)), "configuration must be an object")
   for key in pairs(opts) do
-    assert(input_fields[key], "unsupported setting: " .. tostring(key))
+    assert(agent_fields[key] or composition_fields[key], "unsupported setting: " .. tostring(key))
   end
   local configured = merge_values(base, opts)
   return configured --[[@as Neoagent.Config<C>]]
@@ -1036,18 +1025,17 @@ end
 
 ---@generic C
 ---@param base Neoagent.Config<C>
----@param opts? Neoagent.ConfigInput<C>
+---@param opts Neoagent.ConfigInput<C>
 ---@return Neoagent.Config<C>
-function M.extend(base, opts)
-  local configured = merge(base, opts)
-  assert(
-    not opts or opts.default_registry == nil or opts.default_registry == base.default_registry,
-    "default_registry cannot change after configuration resolution"
-  )
-  if opts and opts.providers then
-    configured.providers = require("neoagent.registry").extend(base.providers, opts.providers) --[[@as table<string, Neoagent.ProviderDefinition>]]
+function M.for_agent(base, opts)
+  M.validate_agent_options(opts)
+  -- The composition owner has already resolved and validated these fields.
+  -- Borrow them read-only until the configuration leaves the owner.
+  local configured = util.shallow_copy(base)
+  for key, value in pairs(merge_values(select_agent_fields(base), opts)) do
+    configured[key] = value
   end
-  validate(configured)
+  validate_agent(configured)
   return configured
 end
 
@@ -1101,7 +1089,6 @@ end
 
 ---@param snapshot Neoagent.ConfigSnapshot<Neoagent.AgentToolEnvironment>
 function M._set(snapshot)
-  validate(snapshot.config)
   current = { config = M.copy(snapshot.config), overrides = M.copy(snapshot.overrides) }
 end
 

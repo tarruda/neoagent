@@ -2,8 +2,8 @@ local ffi = require("ffi")
 local validate = require("neoagent.subprocess.validate")
 local environment = require("neoagent.subprocess.environment")
 local executable = require("neoagent.subprocess.posix_executable")
-local streams = require("neoagent.subprocess.streams")
 local children = require("neoagent.subprocess.posix_child")
+local posix_pty = require("neoagent.subprocess.posix_pty")
 local M = {}
 
 -- Public glibc/musl spawn.h layouts. The accessors interpret the attributes;
@@ -120,22 +120,11 @@ function M.new(spec, env, callbacks)
   end
   local attributes = ffi.new(glibc and "NeoagentGlibcSpawnAttributes[1]" or "NeoagentMuslSpawnAttributes[1]")
   local actions = ffi.new("NeoagentSpawnActions[1]")
-  local attrs_ready, actions_ready, started = false, false, false
+  local attrs_ready, actions_ready = false, false
   -- Native pointers do not keep their backing Lua strings alive. Retain the
   -- complete launch allocation until all spawn attempts have finished.
   ---@type {argv: ffi.cdata*, env: ffi.cdata*, strings: string[][]}?
   local arguments
-  local release = require("neoagent.subprocess.release").new(callbacks.released)
-  local io = streams.new({
-    output = callbacks.output,
-    exited = callbacks.exited,
-    closed = callbacks.closed,
-    failed = callbacks.failed,
-    input_failed = callbacks.input_failed,
-    released = release.retain(),
-  })
-  ---@type Neoagent.PosixChild?
-  local child
   ---@type uv.uv_pipe_t?
   local output
   ---@type table<integer, boolean>
@@ -159,21 +148,6 @@ function M.new(spec, env, callbacks)
     arguments = nil
   end
 
-  local function dispose()
-    release_setup()
-    local ok, err = pcall(function()
-      if child then
-        child.terminate(true)
-        child.close()
-      end
-    end)
-    io.dispose()
-    release.close()
-    if not ok then
-      error(err, 0)
-    end
-  end
-
   local function resize(columns, rows)
     local size = ffi.new("NeoagentPtySize[1]", { { rows, columns, 0, 0 } })
     if not output or output:is_closing() or C.ioctl(assert(master), 0x5414, size) ~= 0 then
@@ -182,18 +156,10 @@ function M.new(spec, env, callbacks)
     return true
   end
 
-  local function start()
+  ---@param io Neoagent.ProcessStreams
+  ---@param attach fun(pid: integer)
+  local function launch(io, attach)
     local paths = executable.candidates(assert(spec.argv[1]), env.PATH)
-    child = children.new({
-      exited = function(code, signal)
-        callbacks.exited(code, signal)
-        io.exited()
-      end,
-      output = callbacks.output,
-      closed = callbacks.closed,
-      released = release.retain(),
-      failed = callbacks.failed,
-    })
     -- These master descriptors are never inherited by the target. The slave
     -- is opened by posix_spawn after SETSID, which acquires its controlling
     -- terminal without ever returning into Lua in the forked child.
@@ -276,50 +242,14 @@ function M.new(spec, env, callbacks)
       result = 13
     end
     if result == 0 then
-      child.attach(pid[0])
-      started = true
+      attach(pid[0])
     end
     release_setup()
     check("execution", result)
     io.read(output, "pty")
-    child.poll()
-    return true
   end
 
-  local function terminate(force)
-    if not started then
-      dispose()
-      io.exited()
-      return true
-    end
-    return assert(child).terminate(force)
-  end
-
-  return {
-    start = start,
-    observe = function(done)
-      done(assert(child).poll())
-    end,
-    cleanup_ms = validate.REAP_MS,
-    delivery_delay_ns = io.delivery_delay_ns,
-    write = io.write,
-    flush = io.flush,
-    writable = io.writable,
-    close_stdin = function()
-      error(validate.error("unsupported_control", "PTY stdin cannot be closed portably"), 0)
-    end,
-    resize = resize,
-    interrupt = function()
-      return io.write("\3")
-    end,
-    stop = function()
-      return terminate(false)
-    end,
-    kill = function()
-      return terminate(true)
-    end,
-    dispose = dispose,
-  }
+  return posix_pty.new(callbacks, launch, resize, release_setup)
 end
 
 return M

@@ -105,8 +105,9 @@ Run benchmarks separately from suites for useful timings:
 
 ## Coverage
 
-CI requires zero missed shipped Lua lines, including every file under
-`lua/applet/`, `lua/neoagent/`, and `plugin/`. The authoritative report merges
+CI requires zero missed Lua lines under `lua/applet/`, `lua/neoagent/`, and
+`plugin/`. The coverage and layout checks exclude `scripts/`; exercise worker
+and sandbox entry points with native tests. The authoritative report merges
 Linux, macOS, and Windows execution. The sole approved exception is marked in
 [fork_exec.lua](lua/neoagent/subprocess/fork_exec.lua); preserve its native
 behavioral tests. Do not expand exclusions to pass the gate.
